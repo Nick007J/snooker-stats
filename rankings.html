@@ -1,0 +1,520 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Rankings</title>
+<link rel="stylesheet" href="style.css?v=2e54d471">
+</head>
+<body>
+<main>
+  <h1>Rankings</h1>
+
+  <div class="seg wrap" id="seasons" hidden></div>
+  <div class="seg wrap" id="orgs"></div>
+  <div class="seg wrap" id="lists"></div>
+  <p class="sub" id="note"></p>
+  <p class="sub" id="livebox" hidden><label><input type="checkbox" id="live"> Include events in progress</label></p>
+  <div class="seg wrap" id="cuts" hidden></div>
+  <div id="out"></div>
+</main>
+<script src="app.js?v=77ba8534"></script>
+<script>
+(async () => {
+  let d, now, players = {};
+  try { now = d = await load("data/rankings.json"); } catch (e) { now = d = {orgs: []}; }
+  let season = null;  // null: now; else a past season's end year
+  try { players = await load("data/players.json"); } catch (e) {}
+  const out = document.getElementById("out");
+  if (!d.orgs.length) { out.innerHTML = '<p class="muted">No rankings yet.</p>'; return; }
+  if (qs("season") && (now.past || []).some(p => p.season === Number(qs("season")))) {
+    try { d = await load(`data/rankings_past/${qs("season")}.json`); season = Number(qs("season")); } catch (e) {}
+  }
+  let withLive = qs("live") !== "0";  // the events in progress counted (owner, 18 Dec 2026)
+  let org = d.orgs.find(o => o.key === qs("org")) || d.orgs[0];
+  let list = org.lists.find(l => l.key === qs("list")) || org.lists[0];
+  let cutIx = Math.max(0, Number(qs("cut")) || 0);
+  const fmtDate = iso => /^\d{4}-\d\d-\d\d$/.test(iso) ? new Date(iso + "T12:00:00Z").toLocaleDateString("en-GB", {day: "numeric", month: "short", year: "numeric"}) : iso;
+  const name = r => players[r.name] ? playerLink(r.name) : esc(r.name);
+  const tlink = e => e.t ? `<a href="tournament.html?t=${encodeURIComponent(e.t)}" onclick="event.stopPropagation()">${esc(e.label)}</a>` : esc(e.label);
+  const rankCell = r => r.rank == null ? "" : `${r.equal ? "=" : ""}${r.rank}`;
+  const eventCols = (events, rows, extra = () => "") => events.map((e, i) => ({k: `e${i}`, title: e.title || e.cn || e.label,
+    label: tlink(e) + extra(e),
+    html: r => r.points[i] == null ? "" : (r.counted ? r.counted[i] : true) ? num(r.points[i])
+      : `<span class="off" title="${esc(list.off_title || "before their tour card: doesn't count")}">${num(r.points[i])}</span>`}));
+  // ours is trusted; a row whose total isn't the official list's (of the same events) is flagged
+  const refFig = r => r.wst != null ? ` <span class="down small" title="${esc(list.ref || "WST")}: ${num(r.wst)}">?</span>` : "";
+  const amateur = r => r.amateur ? ` <span class="muted small">amateur</span>` : "";
+  const withEvents = rows => rows.map(r => ({...r, ...Object.fromEntries((r.points || []).map((p, i) => [`e${i}`, p]))}));
+
+  function money() {
+    const lv = withLive && season == null ? (list.live || []) : [];
+    const events = list.events.slice().reverse();  // the latest first
+    const rev = r => ({...r, points: r.points.slice().reverse(), counted: r.counted && r.counted.slice().reverse()});
+    const rows = withEvents(list.rows.map(rev)).map(r => !lv.length ? r : {...r, total: r.total_live, rank: r.rank_live,
+      move: r.rank - r.rank_live, ...Object.fromEntries(lv.map((e, i) => [`l${i}`, r.live && r.live[i] ? r.live[i][0] : null]))});
+    const cols = [
+      {k: "rank", label: "#", html: r => list.key === "end" && r.rank > 64 ? `<span class="muted">${r.rank}</span>` : r.rank},
+      ...(lv.length ? [{k: "move", label: "±", title: "Places against the list after the last event counted",
+        html: r => r.move > 0 ? `<span class="up">▲${r.move}</span>` : r.move < 0 ? `<span class="down">▼${-r.move}</span>` : ""}] : []),
+      {k: "name", label: "Player", l: true, html: r => name(r) + amateur(r)},
+      {k: "total", label: "Total", html: r => `<b>${num(r.total)}</b>` + refFig(r)},
+      ...(list.key === "world" || list.year_col ? [{k: "year", label: "This season"}] : []),
+      ...lv.map((e, i) => ({k: `l${i}`, title: e.final ? `${e.title}: finished, not on the list until ${e.added}` : `${e.title}: in progress, '+' still in (the money so far at least)`,
+        label: tlink(e) + `<br><span class="muted small">${e.final ? "final" : "so far"}</span>`,
+        html: r => r[`l${i}`] == null ? "" : num(r[`l${i}`]) + (r.live[i][1] ? "+" : "")})),
+      ...eventCols(events, rows, e => e.removed ? `<br><span class="muted small">off ${esc(e.removed)}</span>` : ""),
+    ];
+    if (list.key === "year" && season == null && listForecast(rows, cols)) return;
+    table(out, cols, rows, {sort: "rank", asc: true});
+  }
+
+  function seedings() {
+    const cuts = list.cutoffs || [];
+    const box = document.getElementById("cuts");
+    box.hidden = !cuts.length;
+    if (!cuts.length) { out.innerHTML = '<p class="muted">No re-ranking dates left this season.</p>'; return; }
+    cutIx = Math.min(cutIx, cuts.length - 1);
+    box.innerHTML = cuts.map((c, i) => `<button data-c="${i}" class="${i === cutIx ? "on" : ""}">${esc(c.date)}</button>`).join("");
+    box.querySelectorAll("button").forEach(b => b.onclick = () => { cutIx = Number(b.dataset.c); render(); });
+    const c = cuts[cutIx];
+    document.getElementById("note").insertAdjacentHTML("beforeend",
+      `<br><b>${esc(c.date)}</b>: ` + (c.removes.length ? `${esc(c.removes.join(", "))} money goes` : "no money goes") +
+      (c.adds ? `, ${esc(c.adds)} comes in` : "") + (c.seeds.length ? `; seeds the ${esc(c.seeds.join(", "))}` : "") + ".");
+    const live = (c.live || []).map(i => ({i, e: list.live[i]}));
+    const rows = list.rows.map(r => ({...r, held: r.held[cutIx], at: r.held_rank[cutIx], move: r.rank - r.held_rank[cutIx],
+                                      drop: r.total - r.held[cutIx], then: (r.then || r.held)[cutIx],
+                                      ...Object.fromEntries(live.map(({i}) => [`l${i}`, r.live && r.live[i] ? r.live[i][0] : null]))}));
+    const cols = [
+      {k: "at", label: "#"},
+      {k: "name", label: "Player", l: true, html: r => name(r)},
+      {k: "held", label: "Money kept"},
+      {k: "drop", label: "Money going", html: r => r.drop ? num(r.drop) : ""},
+      ...live.map(({i, e}) => ({k: `l${i}`, title: `${e.title}: counts from ${e.added}` + (e.final ? "" : "; in progress, '+' the money so far at least"),
+        label: tlink(e) + `<br><span class="muted small">${e.final ? "final" : "so far"}</span>`,
+        html: r => r[`l${i}`] == null ? "" : num(r[`l${i}`]) + (r.live[i][1] ? "+" : "")})),
+      ...(live.length ? [{k: "then", label: "Total then", html: r => `<b>${num(r.then)}</b>`}] : []),
+      {k: "rank", label: "Now"},
+      {k: "move", label: "±", html: r => r.move > 0 ? `<span class="up">▲${r.move}</span>` : r.move < 0 ? `<span class="down">▼${-r.move}</span>` : ""},
+      {k: "total", label: "Total now"},
+    ];
+    if (season == null && seedForecast(rows, cols, c.iso)) return;
+    table(out, cols, rows, {sort: "at", asc: true});
+  }
+
+  // the simulated season's history (tour_sim_history.json) and what is shown of it: view {card: true} the tour card
+  // (End of season tab), else a list's cut-offs {entries, mode} (World Rankings: the top-16 seedings, One Year List:
+  // the invitation events), entry .hj its series in the history; a pick and a mode per tab
+  let hist, histAsked = false, view = {card: true}, picks = {}, modeBy = {};
+  let urlMode = (v => v == null || isNaN(v) ? null : Number(v))(new URL(location.href).searchParams.get("mode"));
+  const cur = () => view.card ? null : view.entries[view.mode];
+  const series = h => {
+    if (!h) return null;
+    if (view.card) return h[0];
+    const c = cur();
+    if (c && c.end) return h[3 + hist.inv.length] && h[3 + hist.inv.length].some(v => v != null) ? h[3 + hist.inv.length] : null;
+    return c && c.hj >= 0 ? h[3 + c.hj] : null;
+  };
+  const isPlace = () => { const c = cur(); return !!(c && c.end); };  // the series is a place (1 the top), not a chance
+  const PCT = v => v == null ? "–" : (v / 10).toFixed(v < 100 || v > 900 ? 1 : 0) + "%";
+  const fmtDay = d => new Date(d + "T12:00:00Z").toLocaleDateString(undefined, {day: "numeric", month: "short"});
+
+  function spark(h) {  // one player's chance (to stay, or to be in an invitation's field), the season so far
+    const sr = series(h);
+    if (!sr) return "";
+    const pts = sr.map((v, i) => [i, v]).filter(p => p[1] != null);
+    if (pts.length < 2) return "";
+    const t = hist.dates.map(d => Date.parse(d)), t0 = t[0], span = lastOf(t) - t0 || 1;
+    const place = isPlace(), hi = place ? Math.max(16, ...pts.map(p => p[1])) : 1000, lo = place ? 1 : 0;  // a place: from 1st
+    const W = 84, H = 20, X = i => 1 + (t[i] - t0) * (W - 2) / span;
+    const Y = place ? v => 1 + (v - lo) * (H - 2) / Math.max(1, hi - lo) : v => 1 + (1000 - v) * (H - 2) / 1000;
+    return `<svg class="spark" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" aria-hidden="true">` +
+      (place ? "" : `<line class="mid" x1="0" x2="${W}" y1="${Y(500)}" y2="${Y(500)}"/>`) +
+      `<polyline points="${pts.map(p => X(p[0]).toFixed(1) + "," + Y(p[1]).toFixed(1)).join(" ")}"/>` +
+      `<circle cx="${X(lastOf(pts)[0])}" cy="${Y(lastOf(pts)[1])}" r="2"/></svg>`;
+  }
+
+  // the chart's width: its box's (less the panel's padding), so a phone's labels stay the size of the page's
+  const chartWidth = el => Math.max(320, Math.min(720, (el.clientWidth || 752) - 32));
+  const lastOf = a => a[a.length - 1];  // not .at(-1): iOS before 15.4
+  const modeButtons = () => view.card || view.entries.length < 2 ? "" : `<div class="seg wrap simmodes">` + view.entries.map((e, j) =>
+    `<button data-m="${j}" class="${view.mode === j ? "on" : ""}" title="${e.past ? "decided: the cut-off has passed" : ""}">${esc(e.label)}</button>`).join("") + `</div>`;
+  const bindModes = el => el.querySelectorAll(".simmodes button").forEach(b => b.onclick = () => {
+    modeBy[list.key] = view.entries[Number(b.dataset.m)].label; render(); });
+
+  // the One Year List place at the season's end, day by day: the middle run (line) and 80% of the runs (band); 1 at the top
+  function placeChart(el, name, h) {
+    const k = 3 + hist.inv.length, med = h[k], p10 = h[k + 1], p90 = h[k + 2];
+    const ds = hist.dates, t = ds.map(d => Date.parse(d + "T00:00:00Z")), t0 = t[0], t1 = lastOf(t) > t0 ? lastOf(t) : t0 + 864e5;
+    const W = chartWidth(el), H = W < 520 ? 220 : 250, L = 44, R = W < 520 ? 92 : 120, T = 12, B = 30;
+    const idx = med.map((v, i) => i).filter(i => med[i] != null);
+    if (!idx.length) { el.innerHTML = ""; return; }
+    const worst = Math.max(...idx.map(i => p90[i] ?? med[i])), step = worst <= 16 ? 4 : worst <= 40 ? 8 : worst <= 80 ? 16 : 32;
+    const hi = Math.max(step * 2, Math.ceil(worst / step) * step);
+    const X = ms => L + (ms - t0) / (t1 - t0) * (W - L - R), Y = v => T + (v - 1) / (hi - 1) * (H - T - B);
+    let s = `<svg class="trend-svg simc" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(name)}: likely place on the One Year List at the season's end, by day">`;
+    if (hist.rebuilt) {
+      const xe = hist.rebuilt < ds.length ? (X(t[hist.rebuilt - 1]) + X(t[hist.rebuilt])) / 2 : W - R;
+      s += `<rect class="rb" x="${L}" y="${T}" width="${xe - L}" height="${H - T - B}"/>`;
+    }
+    for (let v = 1; v <= hi; v = v === 1 ? step : v + step) s += `<line class="gl" x1="${L}" x2="${W - R}" y1="${Y(v)}" y2="${Y(v)}"/><text x="${L - 6}" y="${Y(v) + 4}" text-anchor="end">${v}</text>`;
+    const months = [];
+    for (let d = new Date(t0); d.getTime() <= t1; d.setUTCMonth(d.getUTCMonth() + 1, 1)) if (d.getTime() >= t0) months.push(d.getTime());
+    if (!months.length || months[0] - t0 > 5 * 864e5) months.unshift(t0);
+    months.forEach(ms => s += `<text x="${X(ms)}" y="${H - 10}" text-anchor="middle">${new Date(ms).toLocaleDateString(undefined, {month: "short", timeZone: "UTC"})}</text>`);
+    for (const [i, ev] of hist.events) s += `<line class="ev" x1="${X(t[i])}" x2="${X(t[i])}" y1="${T}" y2="${H - B}"><title>${esc(ev)} finished</title></line>`;
+    const band = idx.filter(i => p10[i] != null && p90[i] != null);
+    if (band.length) s += `<polygon class="band" points="${band.map(i => X(t[i]).toFixed(1) + "," + Y(p10[i]).toFixed(1)).concat(
+      band.slice().reverse().map(i => X(t[i]).toFixed(1) + "," + Y(p90[i]).toFixed(1))).join(" ")}"/>`;
+    s += `<polyline class="ln s1" points="${idx.map(i => X(t[i]).toFixed(1) + "," + Y(med[i]).toFixed(1)).join(" ")}"/>`;
+    const li = lastOf(idx);
+    s += `<circle class="s1" cx="${X(t[li])}" cy="${Y(med[li])}" r="4"/><text class="end" x="${X(t[li]) + 8}" y="${Y(med[li]) + 4}">Likely ${med[li]}` +
+      (p10[li] != null ? ` (${p10[li]}–${p90[li]})` : "") + `</text>`;
+    s += `<line class="xh" x1="0" x2="0" y1="${T}" y2="${H - B}" visibility="hidden"/><rect class="hit" x="${L}" y="${T}" width="${W - L - R}" height="${H - T - B}"/></svg>`;
+    el.innerHTML = `<div class="panel simbox">${modeButtons()}<div class="simhead"><b>${esc(name)}</b>` +
+      `<span class="legend"><span class="sw s1"></span>Likely place (the middle run) <span class="sw bandk"></span>80% of runs` +
+      (hist.rebuilt ? ` <span class="sw rbk"></span>worked out afterwards` : "") + `</span></div>` +
+      `<div class="simwrap">${s}<div class="tip" hidden></div></div>` +
+      `<p class="muted small">${hist.events.length ? "Dotted lines: an event finished. " : ""}` +
+      (hist.rebuilt ? "Shaded: worked out afterwards." : "") + `</p></div>`;
+    bindModes(el);
+    const svg = el.querySelector("svg"), tip = el.querySelector(".tip"), xh = svg.querySelector(".xh"), hit = svg.querySelector(".hit");
+    hit.onmousemove = e => {
+      const box = svg.getBoundingClientRect(), mx = (e.clientX - box.left) * W / box.width;
+      let i = idx[0];
+      idx.forEach(j => { if (Math.abs(X(t[j]) - mx) < Math.abs(X(t[i]) - mx)) i = j; });
+      xh.setAttribute("x1", X(t[i])); xh.setAttribute("x2", X(t[i])); xh.setAttribute("visibility", "visible");
+      const evs = hist.events.filter(x => x[0] === i).map(x => x[1]);
+      tip.innerHTML = `<b>${esc(fmtDay(ds[i]))}</b>${i < hist.rebuilt ? ' <span class="muted">(worked out afterwards)</span>' : ""}` +
+        `<br><span class="sw s1"></span>Likely place ${med[i]}` + (p10[i] != null ? `<br>80% of runs: ${p10[i]}–${p90[i]}` : "") +
+        (evs.length ? `<br><span class="muted">${esc(evs.join(", "))} finished</span>` : "");
+      tip.hidden = false;
+      const px = X(t[i]) * box.width / W;
+      tip.style.left = Math.min(px + 12, box.width - tip.offsetWidth - 4) + "px";
+      tip.style.top = "8px";
+    };
+    hit.onmouseleave = () => { tip.hidden = true; xh.setAttribute("visibility", "hidden"); };
+  }
+
+  function simChart(el, name) {
+    const h = hist && hist.p[name];
+    if (!h) { el.innerHTML = ""; return; }
+    const ds = hist.dates, t = ds.map(d => Date.parse(d + "T00:00:00Z")), t0 = t[0], t1 = lastOf(t) > t0 ? lastOf(t) : t0 + 864e5;
+    const W = chartWidth(el), H = W < 520 ? 220 : 250, L = 44, R = W < 520 ? 92 : 120, T = 12, B = 30;
+    const X = ms => L + (ms - t0) / (t1 - t0) * (W - L - R), Y = v => T + (1000 - v) / 1000 * (H - T - B);
+    const c = cur(), inv = c && c.label, what = c && c.top16 ? "Seeded" : "In the field";
+    if (c && c.end) return placeChart(el, name, h);
+    if (c && c.hj < 0) { el.innerHTML = ""; return; }
+    const S = view.card ? [{k: 0, label: "Stays on tour", cls: "s1"}, {k: 1, label: "Top 64", cls: "s2"}]
+      : [{k: 3 + c.hj, label: what, cls: "s1"}];
+    const modes = modeButtons();
+    if (!h[S[0].k]) {  // a first-year card: kept whatever happens
+      el.innerHTML = "";
+      return;
+    }
+    let s = `<svg class="trend-svg simc" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(name)}: ${view.card ? "chance to stay on the tour" : (c.top16 ? "chance to be among the top 16 seeds of " : "chance to be in the field of ") + esc(inv)}, by day">`;
+    if (hist.rebuilt) {  // the days worked out afterwards
+      const xe = hist.rebuilt < ds.length ? (X(t[hist.rebuilt - 1]) + X(t[hist.rebuilt])) / 2 : W - R;
+      s += `<rect class="rb" x="${L}" y="${T}" width="${xe - L}" height="${H - T - B}"/>`;
+    }
+    for (const v of [0, 250, 500, 750, 1000]) s += `<line class="gl" x1="${L}" x2="${W - R}" y1="${Y(v)}" y2="${Y(v)}"/><text x="${L - 6}" y="${Y(v) + 4}" text-anchor="end">${v / 10}%</text>`;
+    const months = [];
+    for (let d = new Date(t0); d.getTime() <= t1; d.setUTCMonth(d.getUTCMonth() + 1, 1)) if (d.getTime() >= t0) months.push(d.getTime());
+    if (!months.length || months[0] - t0 > 5 * 864e5) months.unshift(t0);
+    months.forEach(ms => s += `<text x="${X(ms)}" y="${H - 10}" text-anchor="middle">${new Date(ms).toLocaleDateString(undefined, {month: "short", timeZone: "UTC"})}</text>`);
+    for (const [i, ev] of hist.events) s += `<line class="ev" x1="${X(t[i])}" x2="${X(t[i])}" y1="${T}" y2="${H - B}"><title>${esc(ev)} finished</title></line>`;
+    const ends = [];
+    for (const c of S) {
+      const pts = h[c.k].map((v, i) => [i, v]).filter(p => p[1] != null);
+      if (!pts.length) continue;
+      s += `<polyline class="ln ${c.cls}" points="${pts.map(p => X(t[p[0]]).toFixed(1) + "," + Y(p[1]).toFixed(1)).join(" ")}"/>`;
+      const [i, v] = lastOf(pts);
+      s += `<circle class="${c.cls}" cx="${X(t[i])}" cy="${Y(v)}" r="4"/>`;
+      ends.push({y: Y(v), x: X(t[i]), text: `${c.label} ${PCT(v)}`});
+    }
+    if (ends.length === 2 && Math.abs(ends[0].y - ends[1].y) < 14) {  // labels apart
+      const [a, b] = ends[0].y <= ends[1].y ? ends : [ends[1], ends[0]], m = (a.y + b.y) / 2;
+      a.y = m - 7; b.y = m + 7;
+    }
+    ends.forEach(e => s += `<text class="end" x="${e.x + 8}" y="${e.y + 4}">${esc(e.text)}</text>`);
+    s += `<line class="xh" x1="0" x2="0" y1="${T}" y2="${H - B}" visibility="hidden"/><rect class="hit" x="${L}" y="${T}" width="${W - L - R}" height="${H - T - B}"/></svg>`;
+    el.innerHTML = `<div class="panel simbox">${modes}<div class="simhead"><b>${esc(name)}</b>` +
+      `<span class="legend">` + (view.card ? `<span class="sw s1"></span>Stays on tour <span class="sw s2 dash"></span>Top 64`
+        : `<span class="sw s1"></span>${c.top16 ? `Among the ${esc(inv)} top 16 seeds` : `In the ${esc(inv)} field`}`) +
+      (hist.rebuilt ? ` <span class="sw rbk"></span>worked out afterwards` : "") + `</span></div>` +
+      `<div class="simwrap">${s}<div class="tip" hidden></div></div>` +
+      `<p class="muted small">${hist.events.length ? "Dotted lines: an event finished. " : ""}` +
+      (hist.rebuilt ? "Shaded: worked out afterwards. " : "") + (view.card ? "" : esc(c.note)) + `</p></div>`;
+    bindModes(el);
+    const svg = el.querySelector("svg"), tip = el.querySelector(".tip"), xh = svg.querySelector(".xh");
+    const hit = svg.querySelector(".hit");
+    hit.onmousemove = e => {
+      const box = svg.getBoundingClientRect(), mx = (e.clientX - box.left) * W / box.width;
+      let i = 0;
+      t.forEach((ms, j) => { if (Math.abs(X(ms) - mx) < Math.abs(X(t[i]) - mx)) i = j; });
+      xh.setAttribute("x1", X(t[i])); xh.setAttribute("x2", X(t[i])); xh.setAttribute("visibility", "visible");
+      const evs = hist.events.filter(x => x[0] === i).map(x => x[1]);
+      tip.innerHTML = `<b>${esc(fmtDay(ds[i]))}</b>${i < hist.rebuilt ? ' <span class="muted">(worked out afterwards)</span>' : ""}` +
+        (view.card ? `<br><span class="sw s1"></span>Stays on tour ${PCT(h[0][i])}<br><span class="sw s2 dash"></span>Top 64 ${PCT(h[1][i])}` +
+                     (h[2][i] ? `<br>Likely finish ${h[2][i]}` : "")
+          : `<br><span class="sw s1"></span>${what} ${PCT(h[3 + c.hj][i])}`) + (evs.length ? `<br><span class="muted">${esc(evs.join(", "))} finished</span>` : "");
+      tip.hidden = false;
+      const px = X(t[i]) * box.width / W;
+      tip.style.left = Math.min(px + 12, box.width - tip.offsetWidth - 4) + "px";
+      tip.style.top = "8px";
+    };
+    hit.onmouseleave = () => { tip.hidden = true; xh.setAttribute("visibility", "hidden"); };
+  }
+
+  const pct = (v, card) => card ? `<span class="muted" title="first year of a two-year card: kept whatever happens">—</span>`
+    : v == null ? "" : v >= 1 ? "100%" : v <= 0 ? `<span class="muted">0%</span>` : v < 0.001 ? "<0.1%" : v > 0.999 ? ">99.9%"
+    : (v * 100).toFixed(v < 0.1 || v > 0.9 ? 1 : 0) + "%";
+
+  // a table with the simulated season's trend: the chart above it, a Week change and a Season so far column
+  // (rows: {key, now: the chance now}); `tab`: the pick's key in `picks`
+  function forecast(rows, cols, sort, tab, what, at = cols.length) {  // at: where the trend columns go
+    if (!histAsked) {
+      histAsked = true;
+      load("data/tour_sim_history.json").then(h => { hist = h; if (list.kind === "sim" || list.key === "year" || list.kind === "seedings") render(); }).catch(() => { hist = null; });
+    }
+    let wk = null;  // the snapshot 7+ days before the last
+    if (hist && hist.dates.length > 1) {
+      const last = Date.parse(lastOf(hist.dates)) - 7 * 864e5;
+      for (let i = hist.dates.length - 2; i >= 0; i--) if (Date.parse(hist.dates[i]) <= last) { wk = i; break; }
+    }
+    rows = rows.map(r => {
+      const h = hist && hist.p[r.hkey], sr = series(h), a = sr && lastOf(sr), b = sr && wk != null ? sr[wk] : null;
+      return {...r, h, trend: r.chance, wmove: a == null || b == null ? null : isPlace() ? b - a : (a - b) / 10};
+    });
+    let pick = picks[tab];
+    if (pick == null || !rows.some(r => series(r.h) && r.hkey === pick)) {  // the player nearest an even chance
+      const open = isPlace()  // a place: the most open finish among the top 40
+        ? rows.filter(r => series(r.h) && r.ym != null && r.ym <= 40).sort((x, y) => (y.y90 - y.y10) - (x.y90 - x.y10))
+        : rows.filter(r => series(r.h) && r.chance != null).sort((x, y) => Math.abs(x.chance - 0.5) - Math.abs(y.chance - 0.5));
+      pick = picks[tab] = open.length ? open[0].hkey : null;
+    }
+    if (hist) cols = cols.slice(0, at).concat([
+      {k: "wmove", label: "Week", title: (isPlace() ? `Places gained in the likely place at the season's end since ` : `Change in the chance ${what} since `) +
+         (wk != null ? fmtDay(hist.dates[wk]) : "a week ago"),
+       html: r => r.wmove == null || Math.abs(r.wmove) < 0.5 ? "" : r.wmove > 0 ? `<span class="up">▲${r.wmove.toFixed(0)}</span>` : `<span class="down">▼${(-r.wmove).toFixed(0)}</span>`},
+      {k: "trend", label: "Season so far", title: (isPlace() ? "The likely place at the season's end" : `The chance ${what}`) + ", day by day; click for the chart",
+       html: r => series(r.h) ? `<button class="sparkb${r.hkey === picks[tab] ? " on" : ""}" data-p="${esc(r.hkey)}" title="Show ${esc(r.name)}'s chances over the season">${spark(r.h)}</button>` : ""},
+    ], cols.slice(at));
+    out.innerHTML = `<div id="simchart"></div><div id="simtab"></div>`;
+    const ch = document.getElementById("simchart"), tb = document.getElementById("simtab");
+    if (pick) simChart(ch, pick);
+    table(tb, cols, rows, sort);
+    tb.addEventListener("click", e => {
+      const b = e.target.closest(".sparkb");
+      if (!b) return;
+      picks[tab] = b.dataset.p;
+      tb.querySelectorAll(".sparkb").forEach(x => x.classList.toggle("on", x === b));
+      simChart(ch, picks[tab]);
+      ch.scrollIntoView({behavior: "smooth", block: "nearest"});
+    });
+  }
+
+  function sim() {
+    view = {card: true};
+    const rows = list.rows.map(r => ({...r, hkey: r.hk || r.name, top4s: r.card ? -1 : r.top4, relegs: r.card ? -1 : r.relegated,
+                                      chance: r.card ? null : r.top64 + r.top4}));
+    const cols = [
+      {k: "now", label: "Now", title: "Place on the list after the World Championship if nobody won any more money"},
+      {k: "name", label: "Player", l: true, html: r => name(r) + (r.card ? ` <span class="muted small">two-year card</span>` : "")},
+      {k: "money_now", label: "Money", title: "The money that will still count after the World Championship", html: r => num(r.money_now)},
+      {k: "rating", label: "Rating", title: "Frame Elo: 1 point more wins a frame against the other 73% of the time", html: r => r.rating.toFixed(2)},
+      {k: "top64", label: "Top 64", html: r => `<b>${pct(r.top64)}</b>`},
+      {k: "top4s", label: "One Year top 4", title: "Outside the top 64 but among the top four of the One Year List of the rest", html: r => pct(r.top4, r.card)},
+      {k: "relegs", label: "Relegated", html: r => pct(r.relegated, r.card)},
+      {k: "median_pos", label: "Likely finish", title: "The middle run's place; 80% of runs between the figures in brackets",
+       html: r => `${r.median_pos} <span class="muted small">(${r.p10}–${r.p90})</span>`},
+    ];
+    forecast(rows, cols, {sort: "now", asc: true}, "card", "to stay on the tour (top 64 or One Year top 4)");
+  }
+
+  // the cut-offs forecast (tour_sim's `invitations`, with their index j in each row's `fields`): their history series
+  // (hj) and the chart's note
+  function prepEntries(entries) {
+    for (const e of entries) {
+      e.hj = hist ? hist.inv.indexOf(e.label) : -1;
+      e.top16 = e.how === "top16";
+      e.note = e.past ? "Cut-off passed: the field is set."
+        : e.top16 ? `Top 16 seeds at the cut-off, ${fmtDay(e.seeded)}.` : `Top ${e.size} of the One Year List at the cut-off, ${fmtDay(e.seeded)}.`;
+    }
+    return entries;
+  }
+
+  // a re-ranking date of Seedings to come that seeds a top-16 event (the World Championship's 5 Apr, the Masters'):
+  // each player's chance to be among its top 16 seeds, simulated
+  function seedForecast(rows, cols, date) {
+    const simList = org.lists.find(l => l.kind === "sim");
+    const entries = prepEntries(((simList && simList.invitations) || []).map((e, j) => ({...e, j}))
+      .filter(e => e.how === "top16" && e.seeded === date));
+    if (!entries.length) return false;
+    view = {card: false, entries, mode: 0};
+    const e = entries[0], by = Object.fromEntries(simList.rows.map(r => [r.name, r]));
+    rows = rows.map(r => {
+      const s = by[r.name] || {};
+      return {...r, hkey: s.hk || r.name, chance: (s.fields || [])[e.j]};
+    });
+    const at = cols.findIndex(c => c.k === "rank");  // before "Now"
+    cols = cols.slice(0, at).concat([{k: "chance", label: `${esc(e.label)}<br><span class="muted small">top 16 seed</span>`,
+      title: `Simulated: the chance to be among the top 16 seeds (straight into the venue): ${(e.front || []).join(" and ")} first, then the list on this date`,
+      html: r => `<b>${pct(r.chance)}</b>`}], cols.slice(at));
+    forecast(rows, cols, {sort: "at", asc: true}, `seed:${date}`, `to be among the ${e.label} top 16 seeds`, at + 1);
+    return true;
+  }
+
+  // a list now (World Rankings, One Year List) with the simulated season: its cut-offs to come (the World Rankings'
+  // top-16 seedings, the One Year List's invitation events: the chance to be among them) and the place at the end
+  function listForecast(rows, cols) {
+    const key = list.key, simList = org.lists.find(l => l.kind === "sim");
+    if (!simList) return false;
+    const fday = d => new Date(d + "T12:00:00Z").toLocaleDateString(undefined, {day: "numeric", month: "short", year: "numeric"});
+    const now = (simList.invitations || []).map((e, j) => ({...e, j})).filter(e => (e.list || "year") === key);
+    if (!now.length && !simList.rows.some(r => r.year_median != null) && !hist) return false;
+    // the cut-offs in the season's order: those to come, and those passed (the history's, their field set at the end)
+    let entries = now;
+    if (hist) {
+      const mine = hist.inv.map((l, hj) => ({label: l, hj})).filter((e, hj) => (hist.inv_list || [])[hj] === key);
+      entries = mine.map(e => now.find(n => n.label === e.label) || {...e, past: true}).concat(now.filter(n => !hist.inv.includes(n.label)));
+    }
+    entries = prepEntries(entries).concat([{label: "End of season", end: true}]);
+    if (urlMode != null && hist !== undefined) {  // the link's mode: an index once the decided cut-offs are known
+      if (entries[urlMode]) modeBy[key] = entries[urlMode].label;
+      urlMode = null;
+    }
+    let mode = entries.findIndex(e => e.label === modeBy[key]);
+    if (mode < 0) mode = Math.max(0, entries.findIndex(e => !e.past));
+    modeBy[key] = entries[mode].label;
+    view = {card: false, entries, mode};
+    const by = Object.fromEntries(simList.rows.map(r => [r.name, r]));
+    const last = (hkey, hj) => {  // a decided cut-off: the last day's figure
+      const sr = hist && hist.p[hkey] && hist.p[hkey][3 + hj];
+      const v = sr ? lastOf(sr.filter(x => x != null)) : null;
+      return v == null ? null : v / 1000;
+    };
+    rows = rows.map(r => {
+      const s = by[r.name] || {}, hkey = s.hk || r.name, f = {};
+      entries.forEach((e, i) => { if (!e.end) f[`f${i}`] = e.past ? last(hkey, e.hj) : (s.fields || [])[e.j]; });
+      const c = entries[mode];
+      return {...r, ...f, hkey, chance: c.end ? s.year_median : f[`f${mode}`], ym: s.year_median, y10: s.year_p10, y90: s.year_p90};
+    });
+    const base = 3;  // #, Player, Total
+    cols = cols.slice(0, base).concat(
+      entries.filter(e => !e.end).map(e => {
+        const i = entries.indexOf(e);
+        return {k: `f${i}`, label: `${esc(e.label)}<br><span class="muted small">${e.past ? "decided" : "top " + e.size}</span>`,
+          title: e.past ? "The cut-off has passed: the field as it was set (the last day's figure)" : e.how === "draw" ? "In WST's draw"
+            : `Chance to be in the field: the top ${e.size} of the One Year List on ${fday(e.seeded)} (its cut-off), simulated`,
+          html: r => `<span class="${i === mode ? "b" : ""}">${pct(r[`f${i}`])}</span>`};
+      }),
+      [{k: "ym", label: "End of season", title: "Simulated: the middle run's place on the One Year List after the World Championship; 80% of runs between the figures in brackets",
+        html: r => r.ym == null ? "" : `<span class="${entries[mode].end ? "b" : ""}">${r.ym}</span> <span class="muted small">(${r.y10}–${r.y90})</span>`}],
+      cols.slice(base));
+    const c = entries[mode];
+    forecast(rows, cols, {sort: "rank", asc: true}, key, c.end ? "" : `to be in the ${c.label} field`, base + entries.length);
+    return true;
+  }
+
+
+  function oom() {
+    const rows = withEvents(list.rows);
+    const cols = [
+      {k: "rank", label: "#", html: r => r.card ? `<span class="muted small">card</span>` : rankCell(r)},
+      {k: "name", label: "Player", l: true, html: r => name(r) + (r.card ? ` <span class="muted small">(won a card in event ${r.card})</span>` : "")},
+      ...eventCols(list.events, rows),
+      {k: "total", label: "Points", html: r => `<b>${num(r.total)}</b>`},
+      {k: "lostsum", label: "Frames lost"},
+    ];
+    table(out, cols, rows.map(r => ({...r, lostsum: r.lost.reduce((a, b) => a + b, 0), rank: r.card ? 9999 : r.rank})), {sort: "rank", asc: true});
+  }
+
+  function points() {
+    const rows = withEvents(list.rows);
+    const total = {k: "total", label: "Total", html: r => `<b>${num(r.total)}</b>` + refFig(r)};
+    const off = e => !e.removed ? "" : `<br><span class="muted small">off ${esc(/^\d{4}-\d\d$/.test(e.removed)
+      ? new Date(e.removed + "-15T12:00:00Z").toLocaleDateString("en-GB", {month: "short", year: "numeric"}) : fmtDate(e.removed))}</span>`;
+    // the season simulated (qtour_sim, wws_sim): each player's chances, after the total
+    const sim = season == null ? (list.sim_cols || []) : [];
+    sim.forEach(c => rows.forEach(r => r[`s_${c.k}`] = r.sim ? r.sim[c.k] : null));
+    const simCols = sim.map(c => ({k: `s_${c.k}`, label: c.label, title: c.title,
+      html: r => r[`s_${c.k}`] == null ? "" : c.k === "median_pos" ? r[`s_${c.k}`] : r.sim.carded
+        ? `<span class="muted" title="on the tour next season already">—</span>` : pct(r[`s_${c.k}`])}));
+    const cols = [
+      {k: "rank", label: "#", html: r => rankCell(r)},
+      {k: "name", label: "Player", l: true, html: r => name(r)},
+      ...(list.key === "world" || sim.length ? [total, ...simCols] : []),  // a long list of events: the total first
+      ...eventCols(list.events, rows, off),
+      ...(list.key === "world" || sim.length ? [] : [total]),
+    ];
+    table(out, cols, rows, {sort: "rank", asc: true});
+  }
+
+  function cbsa() {
+    const rows = withEvents(list.rows);
+    const cols = [
+      {k: "rank", label: "#"},
+      {k: "name", label: "Player", l: true, html: r => name(r) + (r.cn && r.cn !== r.name ? ` <span class="muted small">${esc(r.cn)}</span>` : "")},
+      {k: "region", label: list.key === "junior" ? "From" : "Association", l: true},
+      ...(list.key === "junior" ? [{k: "born", label: "Born", l: true}] : []),
+      ...list.events.map((e, i) => ({k: `e${i}`, title: e.cn,
+        label: tlink(e) + ("weight" in e ? `<br><span class="muted small">${e.weight ? "×" + e.weight : "not counted"}</span>` : ""),
+        html: r => r.points[i] == null ? "" : (r.counted ? r.counted[i] : true) ? num(r.points[i])
+          : `<span class="off" title="${e.weight ? "listed, not counted in CBSA's total" : "too old: only the last four events count"}">${num(r.points[i])}</span>`})),
+      {k: "total", label: "Total"},
+    ];
+    table(out, cols, rows, {sort: "rank", asc: true});
+  }
+
+  const render = () => {
+    const sb = document.getElementById("seasons");
+    sb.hidden = !(now.past || []).length;
+    sb.innerHTML = `<button data-s="" class="${season == null ? "on" : ""}">Now</button>` +
+      (now.past || []).map(p => `<button data-s="${p.season}" class="${p.season === season ? "on" : ""}">${esc(p.label)}</button>`).join("");
+    sb.querySelectorAll("button").forEach(b => b.onclick = async () => {
+      const s = b.dataset.s ? Number(b.dataset.s) : null;
+      try { d = s == null ? now : await load(`data/rankings_past/${s}.json`); } catch (e) { return; }
+      season = s;
+      org = d.orgs.find(o => o.key === org.key) || d.orgs[0];
+      list = org.lists.find(l => l.key === list.key) || org.lists[0];
+      render();
+    });
+    document.getElementById("orgs").innerHTML = d.orgs.map(o => `<button data-o="${o.key}" class="${o === org ? "on" : ""}">${esc(o.label)}</button>`).join("");
+    document.getElementById("lists").innerHTML = org.lists.map(l => `<button data-l="${l.key}" class="${l === list ? "on" : ""}">${esc(l.label)}</button>`).join("");
+    const lvOn = withLive && season == null && (list.live || []).length && list.kind === "money";
+    const lvNames = lvOn ? list.live.map(e => e.title.replace(/^\d{4} /, "")) : [];
+    const upd = season != null ? "" : org.key === "cbsa" ? d.checked : d.built || d.checked;
+    document.getElementById("note").innerHTML = [
+      list.as_of_label ? (org.key === "cbsa" ? `After ${esc(list.as_of_label)}${lvOn ? "" : "."}` : esc(lvOn ? list.as_of_label.replace(/\.$/, "") : list.as_of_label)) +
+        (lvOn ? `, with the ${esc(lvNames.join(" and "))} so far.` : "") : "",
+      upd && list.kind !== "sim" ? `Updated ${esc(fmtDate(upd))}.` : "",
+      season == null && list.sim_made ? `Chances: the season simulated ${num(list.sim_runs)} times.` : "",
+      list.url ? `<a href="${esc(list.url)}" target="_blank" rel="noopener">${org.key === "cbsa" ? "Source" : "Official"}</a>` : "",
+    ].filter(Boolean).join(" ");
+    const lb = document.getElementById("livebox");
+    lb.hidden = !(season == null && (list.live || []).length && list.kind === "money");
+    const cb = document.getElementById("live");
+    cb.checked = withLive;
+    cb.onchange = () => { withLive = cb.checked; render(); };
+    document.getElementById("cuts").hidden = true;
+    ({money, seedings, oom, points, sim}[list.kind] || cbsa)();
+    document.querySelectorAll("#orgs button").forEach(b => b.onclick = () => {
+      org = d.orgs.find(o => o.key === b.dataset.o); list = org.lists[0]; render(); });
+    document.querySelectorAll("#lists button").forEach(b => b.onclick = () => {
+      list = org.lists.find(l => l.key === b.dataset.l); render(); });
+    try {
+      const u = new URL(location.href);
+      u.searchParams.set("org", org.key); u.searchParams.set("list", list.key);
+      if (season == null) u.searchParams.delete("season"); else u.searchParams.set("season", season);
+      if (list.kind === "seedings") u.searchParams.set("cut", cutIx); else u.searchParams.delete("cut");
+      if (withLive) u.searchParams.delete("live"); else u.searchParams.set("live", "0");
+      if (!view.card && list.key === "year" && season == null && view.entries.length && urlMode == null) u.searchParams.set("mode", view.mode);
+      else if (urlMode == null) u.searchParams.delete("mode");
+      history.replaceState(null, "", u);
+    } catch (e) {}
+  };
+  render();
+})();
+</script>
+</body>
+</html>

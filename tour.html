@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tour</title>
+<link rel="stylesheet" href="style.css?v=2e54d471">
+</head>
+<body>
+<main>
+  <h1>Tour</h1>
+  <p class="sub">Who is on the WST tour each season and how they got there.</p>
+  <div class="seg wrap" id="seasons"></div>
+  <p class="sub" id="note"></p>
+  <div class="seg wrap" id="kinds"></div>
+  <div id="out"></div>
+</main>
+<script src="app.js?v=77ba8534"></script>
+<script>
+(async () => {
+  let d, players = {};
+  const out = document.getElementById("out");
+  try { d = await load("data/tour.json"); } catch (e) { out.innerHTML = '<p class="muted">No tour data yet.</p>'; return; }
+  try { players = await load("data/players.json"); } catch (e) {}
+  // the projected next season (tour_next.py) is offered first but opened only when asked for
+  let cur = d.seasons.find(s => s.season === Number(qs("season"))) || d.seasons.find(s => !s.projected) || d.seasons[0];
+  let only = qs("how") || "";
+  const name = r => !r.name ? `<span class="muted">${r.how === "empty" ? "no one" : "to be decided"}</span>`
+    : players[r.name] ? playerLink(r.name) : esc(r.name);
+  const pct = p => p == null ? "" : p >= 0.995 ? "100%" : p > 0 && p < 0.005 ? "<1%" : `${Math.round(p * 100)}%`;
+  const fmtDay = s => s ? new Date(s.slice(0, 10) + "T12:00:00Z").toLocaleDateString("en-GB", {day: "numeric", month: "short", year: "numeric"}) : "";
+  const MONTH = d => d ? new Date(d + "T12:00:00Z").toLocaleDateString("en-GB", {month: "short", year: "numeric"}) : "";
+  const HOW = {top64: "Top 64", next: "Top 64 (a place given up)", second: "Second year of a card", new: "New card"};
+  const group = r => r.how === "top64" || r.how === "next" ? "Top 64" : r.how === "second" ? "Second year" : r.kind || "Other";
+  // a projected season's routes (tour_next.py)
+  const projHow = r => {
+    const pc = r.p != null ? ` <span class="muted small">(${pct(r.p)} to make the top 64)</span>` : "";
+    if (r.how === "top64") return "Top 64";
+    if (r.how === "second") return `Second year of a tour card` + (r.p >= 0.05 ? pc : "");
+    const where = r.t ? `tournament.html?t=${encodeURIComponent(r.t)}`
+      : r.list ? `rankings.html?org=${r.list[0]}&list=${r.list[1]}` : "";
+    const route = where ? `<a href="${where}">${esc(r.route)}</a>` : esc(r.route);
+    const extra = [];  // short: the chances are on the Rankings page (the route's list)
+    if (r.how === "open") extra.push(r.upcoming ? `<a href="upcoming.html">${esc(MONTH(r.expected))}</a>` : esc(MONTH(r.expected)));
+    if (r.note) extra.push(esc(r.note));
+    const tail = extra.length ? ` <span class="muted small">${extra.join(" · ")}</span>` : "";
+    if (r.how === "open") return `Open: ${route}${tail}`;
+    if (r.how === "empty") return `Not taken: ${route}${tail}`;
+    return `New: ${route}${r.projected ? ` <span class="muted small">(projected)</span>` : ""}${tail}`;
+  };
+  const render = () => {
+    const sb = document.getElementById("seasons");
+    sb.innerHTML = d.seasons.map(s => `<button data-s="${s.season}" class="${s === cur ? "on" : ""}">${esc(s.label)}</button>`).join("");
+    sb.querySelectorAll("button").forEach(b => b.onclick = () => { cur = d.seasons.find(s => s.season === Number(b.dataset.s)); only = ""; render(); });
+    const rows = cur.players.map(r => ({...r, group: group(r), order: r.how === "top64" || r.how === "next" ? 0 : r.how === "second" ? 1 : 2}));
+    const counts = {};
+    rows.forEach(r => counts[r.group] = (counts[r.group] || 0) + 1);
+    const kinds = Object.keys(counts).sort((a, b) => a === "Top 64" ? -1 : b === "Top 64" ? 1 : counts[b] - counts[a]);
+    const kb = document.getElementById("kinds");
+    kb.innerHTML = `<button data-k="" class="${only ? "" : "on"}">All ${rows.length}</button>` +
+      kinds.map(k => `<button data-k="${esc(k)}" class="${only === k ? "on" : ""}">${esc(k)} ${counts[k]}</button>`).join("");
+    kb.querySelectorAll("button").forEach(b => b.onclick = () => { only = b.dataset.k; render(); });
+    const prev = `${cur.season - 2}/${String(cur.season - 1).slice(2)}`;
+    if (cur.projected) {
+      const c = cur.counts;
+      document.getElementById("note").innerHTML = `${c.places} places${c.empty ? ` (${c.empty} not taken)` : ""}: ` +
+        `${c.projected} projected, ${c.second} second years, ${c.decided} decided, ${c.open} open. ` +
+        `<a href="rankings.html?org=wst&list=sim">Simulated</a> ${esc(fmtDay(cur.sim_made))}.`;
+      const shown = rows.filter(r => !only || r.group === only);
+      const order = r => (r.how === "top64" ? 0 : r.how === "second" ? 1 : 2) * 1000 +
+        (r.how === "top64" ? r.median * 10 + (1 - r.p) : r.how === "second" ? (r.now || 999) : r.list && r.list[1] === "sim" ? -1 : r.path ?? 999);
+      table(out, [
+        {k: "order", label: "", html: r => ""},
+        {k: "name", label: "Player", l: true, html: r => name(r) + (r.card && r.how === "top64" ? ` <span class="muted small">second year</span>` : "")},
+        {k: "group", label: "Route", l: true, html: r => projHow(r)},
+        {k: "p", label: "Chance", title: "How likely the place is theirs: in the top 64, or among the One Year List's four",
+         html: r => r.how === "second" ? "" : pct(r.p)},
+        {k: "now", label: "#now", title: "Place on the two-year list now"},
+        {k: "median", label: "#end", title: "Their median place on the two-year list after the World Championship, in the simulated seasons"},
+        {k: "money", label: "Money", title: "Their money on the two-year list now", html: r => num(r.money)},
+      ], shown.map(r => ({...r, order: order(r)})), {sort: "order", asc: true});
+      try {
+        const u = new URL(location.href);
+        u.searchParams.set("season", cur.season);
+        if (only) u.searchParams.set("how", only); else u.searchParams.delete("how");
+        history.replaceState(null, "", u);
+      } catch (e) {}
+      return;
+    }
+    document.getElementById("note").innerHTML = `${rows.length} players. ` + (cur.checked
+      ? `The same players as ${esc(cur.checked)}'s list${cur.checked === "WST" ? " of the tour" : " after the season"}, except where the check says otherwise (data/rankings_archive/tour_check.txt).`
+      : "") + ` <a href="rankings.html?season=${cur.season - 1}&org=wst&list=end">The ${esc(prev)} end-of-season list</a>.`;
+    const how = r => {
+      if (r.how === "top64") return `Top 64 <span class="muted small">(#${r.rank} after ${esc(prev)})</span>`;
+      if (r.how === "next") return `Top 64 <span class="muted small">(#${r.rank} after ${esc(prev)}: a place taken from a suspended player)</span>`;
+      const words = esc(r.route || "") + (r.detail ? `: ${esc(r.detail)}` : "");
+      // the event or ranking list the card came from (tour_cards.card_sources)
+      const L = {wst: {year: "One Year List", qschool: "Q School Order of Merit", aoqs: "Asia-Oceania Q School Order of Merit", et: "European Tour Order of Merit", at: "Asian Tour Order of Merit"}, wpbsa: {qtour: "Q Tour Europe ranking", ct: "Challenge Tour ranking"},
+                 wws: {year: "WWS one-year list"}, cbsa: {tour: "CBSA China Tour ranking"}};
+      const where = r.t ? `tournament.html?t=${encodeURIComponent(r.t)}`
+        : r.list ? `rankings.html?season=${r.list[2]}&org=${r.list[0]}&list=${r.list[1]}` : "";
+      const what = r.e || (r.list ? `${(L[r.list[0]] || {})[r.list[1]] || "The ranking"}, ${r.list[2] - 1}/${String(r.list[2]).slice(2)}` : "");
+      const route = where ? `<a href="${where}" title="${esc(what)}">${words}</a>` : words;
+      const mark = r.ours === true ? ` <span class="up small" title="${r.list ? "Our list says so: the highest on it not on the tour already" : `Our matches say so: ${esc(r.e || "")}`}">✓</span>`
+        : r.ours === false ? ` <span class="down small" title="${r.list ? "Not where our list puts them (ours is worked out from our matches)" : `Not what our matches of ${esc(r.e || "the event")} say`}">?</span>` : "";
+      if (r.how === "second") return `Second year of a tour card <span class="muted small">(from ${esc(`${r.since - 1}/${String(r.since).slice(2)}`)})</span>`;
+      return `New: ${route}${mark}`;
+    };
+    const shown = rows.filter(r => !only || r.group === only);
+    table(out, [
+      {k: "order", label: "", html: r => ""},
+      {k: "name", label: "Player", l: true, html: r => name(r) + (r.amateur ? ` <span class="muted small">amateur</span>` : "")},
+      {k: "group", label: "Route", l: true, html: r => how(r)},
+      {k: "rank", label: `#${esc(prev)}`, title: `Place on the two-year list after ${prev}`},
+      {k: "money", label: "Money", title: `Their money on that list`, html: r => num(r.money)},
+    ], shown.map(r => ({...r, order: r.order * 1000 + (r.how === "new" ? (r.path ?? 999) : r.rank || 999)})), {sort: "order", asc: true});
+    try {
+      const u = new URL(location.href);
+      u.searchParams.set("season", cur.season);
+      if (only) u.searchParams.set("how", only); else u.searchParams.delete("how");
+      history.replaceState(null, "", u);
+    } catch (e) {}
+  };
+  render();
+})();
+</script>
+</body>
+</html>
