@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Snooker Tournaments</title>
+<link rel="stylesheet" href="style.css?v=8a29a2b6">
+</head>
+<body>
+<main>
+  <h1>Tournaments</h1>
+  <div class="seg" id="scope"><button data-s="pro">Professional</button><button data-s="amateur">Amateur</button></div>
+  <div class="controls">
+    <label>Search <input id="q" placeholder="name" style="width:200px"></label>
+    <label>Season <select id="ssn"></select></label>
+    <label title="events to come: those with a draw out, and those announced by their organisers"><input type="checkbox" id="up"> Show upcoming</label>
+  </div>
+  <div class="controls" id="orgs" hidden></div>
+  <div id="out"></div>
+</main>
+<script src="app.js?v=bfe0e782"></script>
+<script>
+(async () => {
+  // live.json: an event with matches in play or finished since the nightly is under way, no longer to come ("Show
+  // upcoming"), its matches so far counted; one the nightly has no row of yet (`new`) gets one. Stats: the nightly's
+  const live = await liveData(), now = liveEvents(live), lt = (live && live.t) || {};
+  const doneDl = L => Math.max(0, ...L.done.map(m => m.dl || 0));
+  let ts = (await load("data/tournaments.json")).map(t => {
+    const L = lt[t.file];
+    if (!L || t.upcoming === 2) return t;
+    return t.upcoming ? {...t, upcoming: 0, now: now[t.file], matches: L.done.length, dl: doneDl(L)} : L.play.length ? {...t, now: now[t.file]} : t;
+  });
+  for (const [file, L] of Object.entries(lt)) if (L.new) {
+    ts = ts.filter(t => !(t.upcoming === 2 && t.name === L.new.ann));
+    ts.push({...L.new, id: L.id, file, name: L.name, end: L.new.start, matches: L.done.length, dl: doneDl(L), now: now[file]});
+  }
+  if (Object.keys(lt).length) liveNote(live.built);
+  const $ = id => document.getElementById(id);
+  let scope = qs("scope") === "amateur" ? "amateur" : "pro";
+  // amateur events by organiser: all ticked by default, the unticked ones kept in the URL (hide=EBSA,ACBS)
+  const ORGS = ["WSF", "WPBSA", "WWS", "EBSA", "CBSA", "IBSF", "ACBS", "Other"];
+  const ORG_TITLE = {WWS: "World Women's Snooker", Other: "PABSA (Pan American), ABSC (African), APSBF (Asia-Pacific / Oceania): the continental championships giving tour cards"};
+  const hidden = new Set((qs("hide") || "").split(",").filter(o => ORGS.includes(o)));
+  const amateur = ts.filter(t => !(t.pro || t.qs));
+  $("orgs").innerHTML = ORGS.map(o => `<label${ORG_TITLE[o] ? ` title="${esc(ORG_TITLE[o])}"` : ""}><input type="checkbox" data-o="${o}"${hidden.has(o) ? "" : " checked"}> ${o} ` +
+    `<span class="small">(${amateur.filter(t => t.org === o).length})</span></label>`).join("");
+  $("up").checked = qs("up") === "1";
+  const inScope = () => ts.filter(t => (!t.upcoming || $("up").checked) &&
+    (scope === "pro" ? t.pro || t.qs : !(t.pro || t.qs) && !(t.org && hidden.has(t.org))));
+  const ssnLabel = s => s == null ? "Unknown season" : season(s);
+  const newest = (a, b) => b === "" ? -1 : a === "" ? 1 : b - a;  // "" = unknown season, last
+  const fillSeasons = () => {
+    const keep = $("ssn").value;
+    const ss = [...new Set(inScope().map(t => t.season ?? ""))].sort(newest);
+    $("ssn").innerHTML = '<option value="all">All seasons</option>' + ss.map(s => `<option value="${s}">${ssnLabel(s === "" ? null : s)}</option>`).join("");
+    $("ssn").value = ss.map(String).includes(keep) ? keep : "all";
+  };
+  // A Championship League edition's groups / stages / weeks (t.series) as one row that opens to its parts.
+  const editions = list => {
+    const out = [], by = new Map();
+    list.forEach(t => {
+      if (!t.series) return out.push(t);
+      if (!by.has(t.series)) { by.set(t.series, {name: t.series, season: t.season, parts: []}); out.push(by.get(t.series)); }
+      by.get(t.series).parts.push(t);
+    });
+    by.forEach(e => {
+      const ps = e.parts.sort((a, b) => (a.end || "").localeCompare(b.end || "") || a.name.localeCompare(b.name));
+      const sum = k => ps.reduce((a, x) => a + (x[k] || 0), 0);
+      const mean = k => { const w = ps.filter(x => x[k] != null && x.frames); const f = w.reduce((a, x) => a + x.frames, 0);
+        return f ? w.reduce((a, x) => a + x[k] * x.frames, 0) / f : null; };
+      Object.assign(e, {cards: sum("cards") || undefined, cards_exp: sum("cards_exp") || undefined, ranked: ps.some(x => x.ranked) ? 1 : undefined,
+        feeds: ps.some(x => x.feeds) ? 1 : undefined, feeds_n: Math.max(0, ...ps.map(x => x.feeds_n || 0)) || undefined,
+        feeds_exp: Math.max(0, ...ps.map(x => x.feeds_exp || 0)) || undefined});
+      e.now = (ps.find(x => /in play/.test(x.now || "")) || ps.find(x => x.now) || {}).now;
+      Object.assign(e, {dl: Math.max(...ps.map(x => x.dl || 0)), start: ps[0].start, end: ps[ps.length - 1].end, matches: sum("matches"), frames: sum("frames"), b100: sum("b100"),
+        high_break: Math.max(...ps.map(x => x.high_break || 0)) || null, avg_break: mean("avg_break"),
+        avg_frame_time: mean("avg_frame_time")});
+      if (e.avg_break != null) e.avg_break = Math.round(e.avg_break * 10) / 10;
+    });
+    return out;
+  };
+  // the tour-card marks (card_marks.py): "4×✓" for four cards given, faded where expected; "◇" counting towards cards
+  const times = (n, m) => n > 1 ? `${n}×${m}` : m;
+  const marks = t => {
+    const out = [];
+    if (t.ranked) out.push('<span class="mk" title="WST ranking event">✓</span>');
+    if (t.cards) out.push(`<span class="mk" title="gave ${t.cards} tour card${t.cards > 1 ? "s" : ""}">${times(t.cards, "✓")}</span>`);
+    else if (t.cards_exp) out.push(`<span class="mk muted" title="expected to give ${t.cards_exp} tour card${t.cards_exp > 1 ? "s" : ""}">${times(t.cards_exp, "✓")}</span>`);
+    if (t.feeds) {
+      // the number of places only for professional events (the PTC Orders of Merit, Q School's): an amateur series'
+      // places are ambiguous (the regional Q Tours' play-off places; owner, 19 Dec 2026)
+      const n = t.pro || t.qs ? t.feeds_n || t.feeds_exp : 0, exp = !t.feeds_n && t.feeds_exp;
+      out.push(`<span class="mk${exp ? " muted" : ""}" title="counts towards ${n ? (exp ? "the " + n + " tour card" + (n > 1 ? "s" : "") + " expected" : n + " tour card" + (n > 1 ? "s" : "")) : "tour cards"} (a ranking list or a play-off)">${times(n || 1, "◇")}</span>`);
+    }
+    return out.join(" ");
+  };
+  const render = () => {
+    document.querySelectorAll("#scope button").forEach(b => b.classList.toggle("on", b.dataset.s === scope));
+    $("orgs").hidden = scope !== "amateur";
+    const q = $("q").value.toLowerCase(), sv = $("ssn").value;
+    const rows = editions(inScope().filter(t => (!q || (t.name + " " + (t.series || "")).toLowerCase().includes(q))
+      && (sv === "all" || String(t.season ?? "") === sv)));
+    const by = new Map();
+    rows.forEach(t => { const k = t.season ?? ""; if (!by.has(k)) by.set(k, []); by.get(k).push(t); });
+    const keys = [...by.keys()].sort(newest);
+    const out = $("out");
+    out.innerHTML = keys.length ? dlKey() + '<p class="muted small">Tour: ' + (scope === "pro" ? "✓ a WST ranking event; Q School: ✓ each tour card it gave, " :
+      "✓ each WST tour card the event gave (faded: expected), ") + "◇ counting towards tour cards (a ranking list, a play-off)" + (scope === "pro" ? ", ×n the cards" : "") + ".</p>" : '<p class="muted">No tournaments found.</p>';
+    keys.forEach(k => {
+      const g = by.get(k);
+      g.forEach(t => t.mark = (t.cards || t.cards_exp || 0) * 100 + (t.feeds_n || t.feeds_exp || (t.feeds ? 0.5 : 0)) + (t.ranked ? 1000 : 0) || null);
+      out.insertAdjacentHTML("beforeend", `<h2>${ssnLabel(k === "" ? null : +k)} · ${g.length} tournament${g.length === 1 ? "" : "s"}</h2><div></div>`);
+      table(out.lastElementChild, [
+        {k: "end", label: "Finished", l: true, html: t => t.now ? `<span class="pill live" title="From the live scores: the stats come with the nightly build">${esc(t.now)}</span>` : t.upcoming === 1 ? `<span class="pill" title="its draw is out">draw · from ${esc(t.start)}</span>` :
+          t.parts && t.parts.some(x => x.upcoming) ? `<span class="pill am" title="parts of it to come">until ${esc(t.end)}</span>` : t.upcoming ? `<span class="pill am" title="announced">${esc(t.dates || t.start)}</span>` : esc(t.end || "")},
+        {k: "mark", label: "Tour", l: true, title: "Tour cards: ✓ given (faded: expected), ◇ counts towards cards (a ranking list, a play-off); professional events: ✓ ranking event", html: marks},
+        {k: "name", label: "Tournament", l: true, html: t => t.parts
+          ? `<details><summary>${esc(t.name)} <span class="pill">${t.parts.length} parts</span></summary>` +
+            t.parts.map(x => x.upcoming === 2 ? `<div>${esc(x.name)} <span class="pill am" title="announced">${esc(x.dates || x.start)}</span></div>`
+              : `<div class="${dlClass(x.dl)}"><a href="tournament.html?t=${encodeURIComponent(x.file)}">${esc(x.name)}</a> ` + (x.now ? `<span class="pill live">${esc(x.now)}</span> ` : "") +
+              `<span class="muted small">${x.now ? "from " + (x.start || "") : x.end || ""} · ${x.matches} matches</span></div>`).join("") + "</details>"
+          : t.upcoming === 2 ? (t.link ? `<a href="${esc(t.link)}" rel="noopener" target="_blank"${t.of ? ` title="${esc(t.of)}"` : ""}>${esc(t.name)}</a>` : esc(t.name)) +
+            (t.where ? ` <span class="muted small">${esc(t.where)}</span>` : "")
+          : `<a href="tournament.html?t=${encodeURIComponent(t.file)}">${esc(t.name)}</a>` +
+          (t.qs ? ' <span class="pill">Q School</span>' : "") + (t.variant ? ' <span class="pill">variant</span>' : "") +
+          (t.team ? ' <span class="pill">teams</span>' : "")},
+        {k: "matches", label: "Matches", html: t => t.upcoming && !t.matches ? "" : num(t.matches)}, {k: "frames", label: "Frames"},
+        {k: "avg_break", label: "Avg break"}, {k: "b100", label: "100+"}, {k: "high_break", label: "Highest"},
+        {k: "avg_frame_time", label: "Avg frame", fmt: mmss},
+      ], g, {sort: "end", limit: 2000, rowClass: t => dlClass(t.dl)});
+    });
+    try {
+      const u = new URL(location.href);
+      u.searchParams.set("scope", scope);
+      if (sv === "all") u.searchParams.delete("ssn"); else u.searchParams.set("ssn", sv);
+      if ($("up").checked) u.searchParams.set("up", "1"); else u.searchParams.delete("up");
+      if (scope === "amateur" && hidden.size) u.searchParams.set("hide", ORGS.filter(o => hidden.has(o)).join(","));
+      else u.searchParams.delete("hide");
+      history.replaceState(null, "", u);
+    } catch (e) {}
+  };
+  document.querySelectorAll("#scope button").forEach(b => b.onclick = () => { scope = b.dataset.s; fillSeasons(); render(); });
+  $("orgs").querySelectorAll("input").forEach(c => c.onchange = () => {
+    if (c.checked) hidden.delete(c.dataset.o); else hidden.add(c.dataset.o);
+    fillSeasons(); render();
+  });
+  $("q").oninput = render;
+  $("up").onchange = () => { fillSeasons(); render(); };
+  $("ssn").onchange = render;
+  fillSeasons();
+  if (qs("ssn")) $("ssn").value = [...$("ssn").options].some(o => o.value === qs("ssn")) ? qs("ssn") : "all";  // from the Overview
+  render();
+})();
+</script>
+</body>
+</html>

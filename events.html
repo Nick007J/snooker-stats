@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Events</title>
+<link rel="stylesheet" href="style.css?v=8a29a2b6">
+</head>
+<body>
+<main>
+  <h1>Events</h1>
+  <p class="sub">Every edition of each event, season by season: German Masters, Q Tour, the IBSF championships. Categories (U-18 and U-21, Men and Women) are events of their own, linked to each other. "Next": the next edition, with its draw out or announced by its organiser.</p>
+  <div class="controls">
+    <div class="seg" id="scope"><button data-s="pro">Professional</button><button data-s="amateur">Amateur</button></div>
+    <label>Search <input id="q" placeholder="event or winner" style="width:180px"></label>
+  </div>
+  <div class="controls" id="orgs" hidden></div>
+  <div id="out"></div>
+</main>
+<script src="app.js?v=bfe0e782"></script>
+<script>
+(async () => {
+  const fams = await load("data/events.json"), now = liveEvents(await liveData());  // under way: live.json
+  const $ = id => document.getElementById(id);
+  let scope = qs("scope") === "amateur" ? "amateur" : "pro";
+  // amateur events by organiser, as on the Tournaments page (hide=EBSA,ACBS)
+  const ORGS = ["WSF", "WPBSA", "WWS", "EBSA", "CBSA", "IBSF", "ACBS", "Other"];
+  const hidden = new Set((qs("hide") || "").split(",").filter(o => ORGS.includes(o)));
+  $("orgs").innerHTML = ORGS.map(o => `<label><input type="checkbox" data-o="${o}"${hidden.has(o) ? "" : " checked"}> ${o} ` +
+    `<span class="small">(${fams.filter(f => f.scope === "amateur" && f.org === o).length})</span></label>`).join("");
+  const played = e => e.parts.some(p => !p.future);
+  const render = () => {
+    document.querySelectorAll("#scope button").forEach(b => b.classList.toggle("on", b.dataset.s === scope));
+    $("orgs").hidden = scope !== "amateur";
+    const q = $("q").value.toLowerCase();
+    const rows = fams.filter(f => f.scope === scope && !(scope === "amateur" && hidden.has(f.org))).map(f => {
+      const done = f.editions.filter(played), seasons = done.map(e => e.season).filter(Boolean);
+      const next = f.editions.flatMap(e => e.parts.filter(p => p.future)).sort((a, b) => (a.start || "").localeCompare(b.start || ""))[0];
+      const latest = done[0], winners = (latest ? latest.parts : []).map(p => p.w).filter(Boolean);
+      return {f, name: f.family, slug: f.slug, n: done.length, next: next ? next.start : null, nextPart: next, first: Math.min(...seasons), last: Math.max(...seasons),
+              latest: winners.join(", "), latestSeason: latest && latest.season,
+              all: f.editions.flatMap(e => e.parts.map(p => p.w || "")).join(" ").toLowerCase()};
+    }).filter(r => !q || r.name.toLowerCase().includes(q) || r.all.includes(q));
+    table($("out"), [
+      {k: "name", label: "Event", l: true, html: r => `<a href="event.html?e=${encodeURIComponent(r.slug)}">${esc(r.name)}</a>`},
+      {k: "n", label: "Seasons"},
+      {k: "first", label: "From", l: true, html: r => isFinite(r.first) ? esc(season(r.first)) : ""},
+      {k: "last", label: "To", l: true, html: r => isFinite(r.last) ? esc(season(r.last)) : ""},
+      {k: "next", label: "Next", l: true, html: r => r.nextPart && now[r.nextPart.file] ? `<a class="pill live" href="tournament.html?t=${encodeURIComponent(r.nextPart.file)}">${esc(now[r.nextPart.file])}</a>` : r.nextPart ? `<span class="pill${r.nextPart.future === 2 ? " am" : ""}" title="${r.nextPart.future === 1 ? "its draw is out" : "announced"}${r.nextPart.where ? ": " + esc(r.nextPart.where) : ""}">${esc(r.nextPart.dates || r.nextPart.start)}</span>` : ""},
+      {k: "latest", label: "Latest winner", l: true, html: r => r.latest ? (r.f.editions.find(played).parts[0].team ? esc(r.latest) :
+        r.latest.split(", ").map(playerLink).join(", ")) : '<span class="muted">–</span>'},
+    ], rows, {sort: "n", limit: 2000});
+    try {
+      const u = new URL(location.href);
+      u.searchParams.set("scope", scope);
+      if (scope === "amateur" && hidden.size) u.searchParams.set("hide", ORGS.filter(o => hidden.has(o)).join(","));
+      else u.searchParams.delete("hide");
+      history.replaceState(null, "", u);
+    } catch (e) {}
+  };
+  document.querySelectorAll("#scope button").forEach(b => b.onclick = () => { scope = b.dataset.s; render(); });
+  $("q").oninput = render;
+  $("orgs").querySelectorAll("input").forEach(c => c.onchange = () => { if (c.checked) hidden.delete(c.dataset.o); else hidden.add(c.dataset.o); render(); });
+  render();
+})();
+</script>
+</body>
+</html>

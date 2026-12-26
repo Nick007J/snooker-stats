@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Snooker Records</title>
+<link rel="stylesheet" href="style.css?v=8a29a2b6">
+</head>
+<body>
+<main>
+  <h1>Records</h1>
+  <div class="seg" id="tabs"><button data-v="records" class="on">Records</button><button data-v="ratings">Ratings</button></div>
+  <p class="sub" id="sub-records">From frames with visit data, except highest breaks and centuries, which also use the official breaks from the wst.tv feed.
+    Frame times count only where the clock is believable: under 6 minutes needs the three-miss rule, or from 4 minutes
+    a visit breakdown showing one big break.
+    Professional includes Q School; matches won in a row are professional matches only.
+    A season or a calendar year keeps its 25 best of each list, without the lowest breaks; a season summed up:
+    <a href="season.html">Seasons</a>.</p>
+  <p class="sub" id="sub-ratings" hidden>From our frame rating (as on the Rankings page and the player pages): professional matches,
+    counting players once they have 300 frames behind them, from 2013/14. Ratings drift upwards over the years, so a
+    player's highest is measured above the tour average of the day (the top 64 active professionals).</p>
+  <div class="controls">
+    <label id="scopebox">Scope <select id="scope"><option value="pro">Professional</option><option value="amateur">Amateur</option></select></label>
+    <label id="periodbox">Period <select id="period"></select></label>
+    <label>Rows <select id="n"><option>10</option><option selected>25</option><option>100</option></select></label>
+  </div>
+  <div class="records" id="out"></div>
+</main>
+<script src="app.js?v=bfe0e782"></script>
+<script>
+let index;
+// the period picked (?p=2027, ?p=y2026): each scope has its own, all time where it hasn't the one picked
+function fillPeriods(want) {
+  const el = document.getElementById("period");
+  el.innerHTML = periodOptions(index[document.getElementById("scope").value] || [], true);
+  el.value = want;
+  if (el.selectedIndex < 0) el.value = "all";
+}
+async function render() {
+  const all = await load("data/records.json");
+  const ratings = location.hash === "#ratings";
+  document.querySelectorAll("#tabs button").forEach(b => b.classList.toggle("on", b.dataset.v === (ratings ? "ratings" : "records")));
+  document.getElementById("sub-records").hidden = ratings;
+  document.getElementById("sub-ratings").hidden = !ratings;
+  document.getElementById("scopebox").hidden = document.getElementById("periodbox").hidden = ratings;
+  const scope = document.getElementById("scope").value, period = document.getElementById("period").value;
+  const recs = (ratings ? all.ratings : period !== "all" ? (await load(`data/period/${scope}-${period}.json`)).records : all[scope]) || {};
+  if (!ratings) {
+    const u = new URL(location);
+    scope === "pro" ? u.searchParams.delete("scope") : u.searchParams.set("scope", scope);
+    period === "all" ? u.searchParams.delete("p") : u.searchParams.set("p", period);
+    history.replaceState(null, "", u);
+  }
+  const n = +document.getElementById("n").value;
+  const out = document.getElementById("out");
+  recordPanels(out, recs, n);
+}
+document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => {
+  history.replaceState(null, "", b.dataset.v === "ratings" ? "#ratings" : location.pathname + location.search);
+  render();
+});
+document.getElementById("scope").onchange = () => { fillPeriods(document.getElementById("period").value); render(); };
+document.getElementById("period").onchange = render;
+document.getElementById("n").onchange = render;
+(async () => {
+  index = await load("data/periods.json");
+  if (qs("scope") === "amateur") document.getElementById("scope").value = "amateur";
+  fillPeriods(qs("p") || "all");
+  render();
+})();
+</script>
+</body>
+</html>

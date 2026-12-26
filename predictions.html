@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Snooker Predictions</title>
+<link rel="stylesheet" href="style.css?v=8a29a2b6">
+</head>
+<body>
+<main>
+  <h1>Predictions</h1>
+  <p class="sub">Who wins the events whose draw is out, and the matches to come, from our <a href="leaderboard.html#ratings">player ratings</a>.
+    Results move the chances: every 10 minutes while matches are on.</p>
+  <div id="events"></div>
+  <h2 id="mh" hidden>Matches to come</h2>
+  <div class="controls" id="mctl" hidden>
+    <label>Event <select id="ev"></select></label>
+    <label>Search <input id="q" placeholder="player" style="width:150px"></label>
+  </div>
+  <div id="matches"></div>
+  <h2>How it works</h2>
+  <p class="sub">A match's chance comes from both players' ratings and its length. An event's follows the draw round by round, over every
+    opponent a player could meet, and allows for ratings not being exact. The ratings know results only: not injuries, a poor run of
+    health or who likes the venue. An event appears once every place of its draw has a name; events drawn afresh each round (the British
+    Open, the Shoot Out) and team events have none.</p>
+  <p class="sub">Tried on 90 professional draws from August 2023 to December 2026, with the ratings as they were before each: the players
+    given 10–20% won 18% of the time, those given 30–45% won 31%. The favourite won 1 event in 5, one of the first three every second
+    event: snooker is open, and even a clear favourite usually doesn't win.</p>
+</main>
+<script src="app.js?v=bfe0e782"></script>
+<script>
+(async () => {
+  const $ = id => document.getElementById(id);
+  const [all, live] = await Promise.all([predictions(), liveData()]);
+  if (live && live.pred) liveNote(live.built);
+  const evs = Object.values(all).sort((a, b) => (a.start || "").localeCompare(b.start || "") || a.name.localeCompare(b.name));
+  const link = (e, view, text) => `<a href="tournament.html?t=${encodeURIComponent(e.file)}${view ? "&view=" + view : ""}">${text}</a>`;
+  const day = d => new Date(d + "T12:00:00Z").toLocaleDateString("en-GB", {day: "numeric", month: "short", year: "numeric", timeZone: "UTC"});
+  const drawn = evs.filter(e => e.rows);
+  if (!drawn.length) $("events").innerHTML = '<p class="muted">No event has its full draw out at the moment.</p>';
+  for (const e of drawn) {
+    const began = e.rows.some(r => r[4] != null), box = document.createElement("section");
+    box.innerHTML = `<h2>${link(e, "", esc(e.name))} <span class="pill${began ? " live" : ""}">${began ? "in progress" : "from " + day(e.start)}</span></h2><div></div>` +
+      (e.rows.length > 8 ? `<p class="small">${link(e, "chances", `All ${e.rows.length} players`)}</p>` : "");
+    $("events").appendChild(box);
+    chanceTable(box.children[1], e, 8);
+  }
+  const ms = evs.flatMap(e => e.next.map(m => ({...m, e, en: e.name, when: m.start || m.date || "9999", p1: m.p[0], p2: m.p[1]})));
+  $("mh").hidden = $("mctl").hidden = !ms.length;
+  const named = evs.filter(e => e.next.length);
+  $("ev").innerHTML = '<option value="">All</option>' + named.map(e => `<option value="${esc(e.file)}">${esc(e.name)}</option>`).join("");
+  const side = (r, i) => (r.ch != null && (i ? r.ch < 50 : r.ch > 50) ? `<b>${playerLink(r.p[i])}</b>` : playerLink(r.p[i]));
+  const render = () => {
+    const q = $("q").value.toLowerCase();
+    table($("matches"), [
+      {k: "when", label: "When", l: true, title: "In your time zone", html: r => r.start ? esc(localTime(r.start)) : r.date ? esc(day(r.date)) : '<span class="muted">to be set</span>'},
+      {k: "en", label: "Event", l: true, html: r => link(r.e, "", esc(r.e.name))}, {k: "round", label: "Round", l: true},
+      {k: "p1", label: "Player 1", l: true, html: r => side(r, 0)},
+      {k: "ch", label: "Chance", html: r => r.ch == null ? '<span class="muted" title="A player with fewer than 100 frames on record, or the length unknown">–</span>'
+        : `<span class="duel"><i>${pct(r.ch)}</i><span class="dbar"><span style="width:${r.ch}%"></span></span><i>${pct(100 - r.ch)}</i></span>`},
+      {k: "p2", label: "Player 2", l: true, html: r => side(r, 1)}, {k: "bo", label: "Best of"},
+    ], ms.filter(m => (!$("ev").value || m.e.file === $("ev").value) && (!q || m.p.join("|").toLowerCase().includes(q))), {sort: "when", asc: true, limit: 200});
+  };
+  $("ev").onchange = $("q").oninput = render;
+  if (ms.length) render();
+})();
+</script>
+</body>
+</html>

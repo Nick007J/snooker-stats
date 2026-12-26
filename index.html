@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Snooker Stats</title>
+<link rel="stylesheet" href="style.css?v=8a29a2b6">
+</head>
+<body>
+<main>
+  <h1>Snooker stats archive</h1>
+  <p class="sub">Visit-by-visit scoring from professional and amateur events, recorded from live scoring feeds.</p>
+  <section id="live" hidden></section>
+  <div class="grid" id="tiles"></div>
+
+  <h2>Seasons</h2>
+  <p class="sub small">A season's name opens its summary, the events' numbers its tournaments. Visit data: every scoring visit and foul of the frame; shot data: every shot too (live captures, Sportradar, snookerscores sheets); the rest have the frame score only.</p>
+  <div id="seasons"></div>
+</main>
+<script src="app.js?v=bfe0e782"></script>
+<script>
+// live.json (live_site.py, every 10 minutes): the WST matches in play and those finished since the nightly build
+(async () => {
+  const live = await liveData();
+  const play = [], done = [];
+  for (const [file, L] of Object.entries((live && live.t) || {})) {
+    L.play.forEach(m => play.push({...m, file, tn: L.name, team: L.team}));
+    L.done.forEach(m => done.push({...m, file, tn: L.name, team: L.team}));
+  }
+  if (!play.length && !done.length) return;
+  liveNote(live.built);
+  const el = document.getElementById("live"), tl = r => `<a href="tournament.html?t=${encodeURIComponent(r.file)}">${esc(r.tn)}</a>`;
+  el.hidden = false;
+  el.innerHTML = (play.length ? `<h2>In play</h2><div id="lplay"></div>` : "") +
+    (done.length ? `<h2>Finished since the nightly update</h2><div id="ldone"></div>` : "") +
+    `<p class="muted small">From the live scoring feed, refreshed every 10 minutes; provisional until the nightly update. Chance: the rating model's, from the frames won.</p>`;
+  if (play.length) table(document.getElementById("lplay"), [
+    {k: "tn", label: "Tournament", l: true, html: tl}, {k: "round", label: "Round", l: true},
+    {k: "p1", label: "Player 1", l: true, html: r => sideLink(r, r.p[0])},
+    {k: "score", label: "Score", html: r => `<b>${liveLink(r.file, r, `${r.f[0]}–${r.f[1]}`)}</b>`},
+    {k: "p2", label: "Player 2", l: true, html: r => sideLink(r, r.p[1])}, {k: "bo", label: "Best of"},
+    {k: "state", label: "", l: true, html: r => esc(liveText(r).replace(/^\d+–\d+,? ?/, ""))},
+    {k: "ch", label: "Chance", title: "Player 1's chance: before the match, and now from the frames won",
+     html: r => r.ch == null ? "" : `${pct(r.ch0)} → <b>${pct(r.ch)}</b>`},
+  ], play, {sort: "start", asc: true});
+  if (done.length) table(document.getElementById("ldone"), [
+    {k: "tn", label: "Tournament", l: true, html: tl}, {k: "round", label: "Round", l: true},
+    {k: "p1", label: "Player 1", l: true, html: r => r.f[0] > r.f[1] ? `<b>${sideLink(r, r.p[0])}</b>` : sideLink(r, r.p[0])},
+    {k: "score", label: "Score", html: r => matchLink(r.file, r.id, `${r.f[0]}–${r.f[1]}`)},
+    {k: "p2", label: "Player 2", l: true, html: r => r.f[1] > r.f[0] ? `<b>${sideLink(r, r.p[1])}</b>` : sideLink(r, r.p[1])},
+    {k: "fin", label: "Finished", l: true, fmt: v => v ? new Date(v).toLocaleString(undefined, {weekday: "short", hour: "2-digit", minute: "2-digit"}) : ""},
+  ], done, {sort: "fin"});
+})();
+
+(async () => {
+  const t = await load("data/totals.json");
+  const tiles = [["matches", "Matches"], ["frames", "Frames"], ["visits", "Scoring visits"], ["shots", "Shots"],
+                 ["players", "Players"], ["tournaments", "Tournaments"]];
+  document.getElementById("tiles").innerHTML = tiles.map(([k, l]) =>
+    `<div class="panel tile"><div class="v">${num(t[k])}</div><div class="k">${l}</div></div>`).join("") +
+    `<div class="panel tile"><div class="v small" style="font-size:16px">${t.first} → ${t.last}</div><div class="k">Date range (dated matches)</div></div>`;
+
+  const [ins, ts] = await Promise.all([load("data/insights.json"), load("data/tournaments.json")]);
+  const by = new Map();  // season -> its row
+  const row = s => by.get(s) || by.set(s, {s, season: season(s), pro: 0, am: 0, matches: 0, frames: 0, b100: 0, high: null,
+                                               cf: 0, vf: 0, sf: 0}).get(s);
+  for (const t of ts) {
+    if (t.season == null || t.upcoming) continue;
+    const r = row(t.season);
+    r[t.pro || t.qs ? "pro" : "am"]++;
+    r.matches += t.matches || 0;
+    if (!t.variant && !t.team) { r.frames += t.frames || 0; r.b100 += t.b100 || 0; }  // as the stats: their own figures apart
+    if (t.high_break && !t.variant && (r.high == null || t.high_break > r.high)) r.high = t.high_break;
+  }
+  for (const seasons of Object.values(ins.coverage))  // the frames with visits and with shots, all sources
+    for (const [label, c] of Object.entries(seasons)) {
+      const s = +label.slice(0, 4) + 1;
+      if (!by.has(s)) continue;
+      const r = by.get(s);
+      r.cf += c.frames || 0; r.vf += c.visit_frames || 0; r.sf += c.shot_frames || 0;
+    }
+  const rows = [...by.values()].map(r => ({...r, vis: r.cf ? Math.round(100 * r.vf / r.cf) : null,
+                                           sh: r.cf ? Math.round(100 * r.sf / r.cf) : null}));
+  const evs = (r, n) => n ? `<a href="tournaments.html?ssn=${r.s}">${n}</a>` : "0";
+  table(document.getElementById("seasons"), [
+    {k: "s", label: "Season", l: true, html: r => `<a href="season.html?p=${r.s}">${esc(r.season)}</a>`},
+    {k: "pro", label: "Pro events", html: r => evs(r, r.pro)}, {k: "am", label: "Amateur events", html: r => evs(r, r.am)},
+    {k: "matches", label: "Matches"}, {k: "frames", label: "Frames"}, {k: "b100", label: "100+"}, {k: "high", label: "Highest"},
+    {k: "vis", label: "Visit data %"}, {k: "sh", label: "Shot data %"},
+  ], rows, {sort: "s"});
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Player Leaderboards</title>
+<link rel="stylesheet" href="style.css?v=8a29a2b6">
+</head>
+<body>
+<main>
+  <h1>Players</h1>
+  <div class="seg" id="tabs"><button data-v="stats" class="on">Stats</button><button data-v="ratings">Ratings</button></div>
+  <section id="v-ratings" hidden>
+    <p class="sub">Our frame rating: a player 1 point higher wins a frame against the other 73% of the time. Shown once a player
+      has 100 frames behind them, from 2013/14. Tick players to compare them (up to 6).</p>
+    <div id="cmp"></div>
+    <div class="controls">
+      <label><input type="checkbox" id="touronly"> WST tour only</label>
+      <label><input type="checkbox" id="recent" checked> Rated in the last 12 months</label>
+      <label>Search <input id="rq" placeholder="player" style="width:150px"></label>
+      <span class="small"><span class="pill pro">tour</span> on the WST tour</span>
+    </div>
+    <div id="rout"></div>
+  </section>
+  <section id="v-stats">
+  <p class="sub">Click a column to sort. Break stats only count frames with visit data. Shoot Out, 6 Reds, World Cup and similar events are excluded.</p>
+  <div class="controls">
+    <label>Scope <select id="scope"><option value="pro">Professional</option><option value="amateur">Amateur</option></select></label>
+    <label>Period <select id="season"></select></label>
+    <label>Min matches <input id="min" type="number" value="20" min="0" style="width:70px"></label>
+    <label>View <select id="view"></select></label>
+    <label>Search <input id="q" placeholder="player" style="width:150px"></label>
+  </div>
+  <div id="out"></div>
+  </section>
+</main>
+<script src="app.js?v=bfe0e782"></script>
+<script>
+let index;
+const $ = id => document.getElementById(id);
+
+function fillSeasons() {
+  const cur = $("season").value;
+  $("season").innerHTML = periodOptions(index[$("scope").value] || [], true);
+  $("season").value = cur;
+  if ($("season").selectedIndex < 0) $("season").value = "all";
+}
+
+let sortBy;  // ?sort=: the column a link from the Seasons page asks for, until another view is picked
+async function render() {
+  const file = `data/lb/${$("scope").value}-${$("season").value}.json`, all = await load(file);
+  if (file !== `data/lb/${$("scope").value}-${$("season").value}.json`) return;  // another period picked meanwhile
+  const rows = all
+    .filter(r => r.matches >= (+$("min").value || 0))
+    .filter(r => !$("q").value || r.player.toLowerCase().includes($("q").value.toLowerCase()));
+  const view = $("view").value;
+  statTable($("out"), rows, view, sortBy);
+}
+
+// The Ratings tab: every player whose rating is shown (data/ratings.json), and up to six players' histories compared
+// (each from their player file). Colours follow the player, in the order picked (dataviz's categorical slots, validated
+// for lines in light and dark); each line is named at its end and in the legend.
+const SLOTS = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17"];
+const SLOTS_DARK = ["#338ced", "#e76624", "#00a888", "#d28e05", "#e24d8b", "#0aac23"];
+const MAX_CMP = 6;
+let rlist, picked = [], cmpRange = "two";
+const hist = {};  // slug -> [[date, rating], ...]
+const dayText = d => new Date(d + "T12:00:00Z").toLocaleDateString("en-GB", {day: "numeric", month: "short", year: "numeric"});
+const isDark = () => { const t = document.documentElement.dataset.theme;  // style.css: data-theme, else the system's
+  return t === "dark" || t !== "light" && matchMedia("(prefers-color-scheme: dark)").matches; };
+const colour = i => (isDark() ? SLOTS_DARK : SLOTS)[i];
+const signed = v => v == null ? "" : (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(v).toFixed(2);
+
+function saveCmp() {
+  const u = new URL(location);
+  u.hash = "ratings";
+  if (picked.length) u.searchParams.set("cmp", picked.map(r => r.s).join(",")); else u.searchParams.delete("cmp");
+  history.replaceState(null, "", u);
+}
+
+async function drawCmp() {
+  const el = $("cmp");
+  if (!picked.length) { el.innerHTML = ""; return; }
+  await Promise.all(picked.filter(r => !hist[r.s]).map(r =>
+    load(`data/p/${r.s}.json`).then(p => { hist[r.s] = (p.rating && p.rating.h) || []; })));
+  const today = new Date().toISOString().slice(0, 10), [y, mo] = today.split("-").map(Number);
+  const RANGES = [["season", "This season", `${mo >= 6 ? y : y - 1}-06-01`], ["two", "2 years", `${y - 2}${today.slice(4)}`],
+                  ["five", "5 years", `${y - 5}${today.slice(4)}`], ["all", "All", ""]];
+  const range = RANGES.find(x => x[0] === cmpRange) || RANGES[1];
+  const series = picked.map((r, i) => ({r, i, pts: hist[r.s].filter(x => x[0] >= range[2])})).filter(x => x.pts.length);
+  const W = Math.max(320, Math.min(900, (el.clientWidth || 900) - 32)), H = W < 520 ? 230 : 280, L = 40, R = W < 520 ? 110 : 170, T = 12, B = 30;
+  let s = "";
+  const ends = [];
+  if (series.length) {
+    const all = series.flatMap(x => x.pts), ts = all.map(x => Date.parse(x[0] + "T00:00:00Z"));
+    const t0 = range[2] ? Date.parse(range[2] + "T00:00:00Z") : Math.min(...ts), t1 = Math.max(t0 + 864e5, Date.parse(today + "T00:00:00Z"), ...ts);
+    const vs = all.map(x => x[1]), step = Math.max(...vs) - Math.min(...vs) > 1.5 ? 0.5 : 0.25;
+    const lo = Math.floor(Math.min(...vs) / step) * step, hi = Math.max(lo + step, Math.ceil(Math.max(...vs) / step) * step);
+    const X = ms => L + (ms - t0) / (t1 - t0) * (W - L - R), Y = v => T + (hi - v) / (hi - lo) * (H - T - B);
+    s = `<svg class="trend-svg simc cmpc" viewBox="0 0 ${W} ${H}" role="img" aria-label="Ratings compared, by day">`;
+    for (let v = lo; v <= hi + 1e-9; v += step) s += `<line class="gl" x1="${L}" x2="${W - R}" y1="${Y(v)}" y2="${Y(v)}"/><text x="${L - 6}" y="${Y(v) + 4}" text-anchor="end">${v.toFixed(2)}</text>`;
+    const span = (t1 - t0) / 864e5, every = span > 1500 ? 0 : span > 500 ? 3 : 1, d = new Date(t0), ticks = [];
+    if (every) { if (d.getUTCDate() > 1) d.setUTCMonth(d.getUTCMonth() + 1, 1); } else if (d.getUTCMonth() || d.getUTCDate() > 1) d.setUTCFullYear(d.getUTCFullYear() + 1, 0, 1);
+    for (; d.getTime() <= t1; every ? d.setUTCMonth(d.getUTCMonth() + 1, 1) : d.setUTCFullYear(d.getUTCFullYear() + 1, 0, 1))
+      if (!every || d.getUTCMonth() % every === 0) ticks.push(d.getTime());
+    const thin = Math.max(1, Math.ceil(ticks.length / (W < 520 ? 5 : 10)));
+    ticks.filter((x, i) => i % thin === 0).forEach(ms => s += `<text x="${X(ms)}" y="${H - 10}" text-anchor="middle">${new Date(ms).toLocaleDateString("en-GB",
+      every ? {month: "short", year: range[0] !== "season" ? "2-digit" : undefined, timeZone: "UTC"} : {year: "numeric", timeZone: "UTC"})}</text>`);
+    for (const x of series) {
+      const c = colour(x.i), t = x.pts.map(p => Date.parse(p[0] + "T00:00:00Z")), last = x.pts[x.pts.length - 1];
+      s += `<polyline fill="none" stroke="${c}" stroke-width="2" points="${x.pts.map((p, j) => X(t[j]).toFixed(1) + "," + Y(p[1]).toFixed(1)).join(" ")}"/>`;
+      s += `<circle cx="${X(t[t.length - 1])}" cy="${Y(last[1])}" r="4" style="fill:${c}"/>`;
+      // the full name (a surname alone misleads for names written surname first: Zhao Xintong), shortened on phones
+      const nm = W < 520 && x.r.p.length > 12 ? x.r.p.slice(0, 11) + "…" : x.r.p;
+      ends.push({y: Y(last[1]), x: X(t[t.length - 1]), text: nm + " " + last[1].toFixed(2)});
+    }
+    ends.sort((a, b) => a.y - b.y);  // end labels kept 13 px apart
+    for (let i = 1; i < ends.length; i++) if (ends[i].y - ends[i - 1].y < 13) ends[i].y = ends[i - 1].y + 13;
+    const lx = Math.max(...ends.map(e => e.x)) + 8;  // one column, past every line's last dot
+    ends.forEach(e => s += `<text class="end" x="${lx}" y="${e.y + 4}">${esc(e.text)}</text>`);
+    s += `<line class="xh" x1="0" x2="0" y1="${T}" y2="${H - B}" visibility="hidden"/><rect class="hit" x="${L}" y="${T}" width="${W - L - R}" height="${H - T - B}"/></svg>`;
+    el.innerHTML = cmpHead(RANGES) + `<div class="simwrap">${s}<div class="tip" hidden></div></div></div>`;
+    const svg = el.querySelector("svg"), tip = el.querySelector(".tip"), xh = svg.querySelector(".xh"), hit = svg.querySelector(".hit");
+    hit.onmousemove = e => {  // each player's rating on the day under the pointer (their last rating before it)
+      const b = svg.getBoundingClientRect(), ms = t0 + ((e.clientX - b.left) * W / b.width - L) / (W - L - R) * (t1 - t0);
+      const day = new Date(Math.max(t0, Math.min(t1, ms))).toISOString().slice(0, 10);
+      xh.setAttribute("x1", X(Date.parse(day + "T00:00:00Z"))); xh.setAttribute("x2", X(Date.parse(day + "T00:00:00Z")));
+      xh.setAttribute("visibility", "visible");
+      const lines = series.map(x => { const p = [...x.pts].reverse().find(q => q[0] <= day);
+        return p ? `<span class="sw" style="border-top-color:${colour(x.i)}"></span>${esc(x.r.p)} ${p[1].toFixed(2)}` : ""; }).filter(Boolean);
+      tip.innerHTML = `<b>${esc(dayText(day))}</b><br>` + (lines.join("<br>") || '<span class="muted">not rated yet</span>');
+      tip.hidden = false;
+      tip.style.left = Math.min((e.clientX - b.left) + 12, b.width - tip.offsetWidth - 4) + "px";
+      tip.style.top = "8px";
+    };
+    hit.onmouseleave = () => { tip.hidden = true; xh.setAttribute("visibility", "hidden"); };
+  } else el.innerHTML = cmpHead(RANGES) + `<p class="muted">No ratings in this range.</p></div>`;
+  el.querySelectorAll(".seg button").forEach(b => b.onclick = () => { cmpRange = b.dataset.r; drawCmp(); });
+  el.querySelectorAll(".chip button").forEach(b => b.onclick = () => { picked = picked.filter(r => r.s !== b.dataset.s); renderRatings(); });
+}
+
+function cmpHead(RANGES) {
+  return `<div class="panel simbox"><div class="seg">${RANGES.map(([k, label]) => `<button data-r="${k}" class="${k === cmpRange ? "on" : ""}">${label}</button>`).join("")}</div>` +
+    `<div class="chips">${picked.map((r, i) => `<span class="chip"><span class="sw" style="border-top-color:${colour(i)}"></span>${playerLink(r.p)}` +
+      ` <button data-s="${esc(r.s)}" title="Remove" aria-label="Remove ${esc(r.p)}">×</button></span>`).join("")}</div>`;
+}
+
+function renderRatings() {
+  const q = $("rq").value.toLowerCase(), cut = new Date(Date.now() - 365 * 864e5).toISOString().slice(0, 10);
+  const rows = rlist.rows.filter(r => (!$("touronly").checked || r.tour) && (!$("recent").checked || r.last >= cut)
+    && (!q || r.p.toLowerCase().includes(q)));
+  const on = new Set(picked.map(r => r.s));
+  table($("rout"), [
+    {k: "cmp", label: "", html: r => `<input type="checkbox" data-s="${esc(r.s)}" ${on.has(r.s) ? "checked" : ""} ${!on.has(r.s) && picked.length >= MAX_CMP ? "disabled" : ""} aria-label="Compare ${esc(r.p)}">`},
+    {k: "#", label: "#"},
+    {k: "p", label: "Player", l: true, html: r => playerLink(r.p) + (r.tour ? ' <span class="pill pro">tour</span>' : "")},
+    {k: "r", label: "Rating", fmt: v => v.toFixed(2)},
+    {k: "ch", label: "This season", title: "Change since the season began (1 June)", fmt: signed},
+    {k: "pk", label: "Highest", title: "Highest rating once 300 frames behind them, from 2013/14", fmt: v => v == null ? "" : v.toFixed(2)},
+    {k: "pkd", label: "When", l: true},
+    {k: "n", label: "Frames", title: "Frames played (every source)"},
+    {k: "last", label: "Last rated", l: true},
+  ], rows, {sort: "r", limit: 1000, rowClass: r => r.tour ? "pro" : ""});
+  $("rout").querySelectorAll("input[type=checkbox]").forEach(cb => cb.onchange = () => {
+    const r = rlist.rows.find(x => x.s === cb.dataset.s);
+    picked = cb.checked ? [...picked, r].slice(0, MAX_CMP) : picked.filter(x => x.s !== r.s);
+    renderRatings();
+  });
+  saveCmp();
+  drawCmp();
+}
+
+async function showTab(v) {
+  $("v-stats").hidden = v !== "stats";
+  $("v-ratings").hidden = v !== "ratings";
+  document.querySelectorAll("#tabs button").forEach(b => b.classList.toggle("on", b.dataset.v === v));
+  if (v === "ratings") {
+    if (!rlist) {
+      rlist = await load("data/ratings.json");
+      const want = (qs("cmp") || "").split(",").filter(Boolean);
+      picked = want.length ? want.map(s => rlist.rows.find(r => r.s === s)).filter(Boolean).slice(0, MAX_CMP)
+        : rlist.rows.filter(r => r.tour).slice(0, 3);  // the three highest rated on the tour, to start with
+      ["touronly", "recent"].forEach(id => $(id).onchange = renderRatings);
+      $("rq").oninput = renderRatings;
+    }
+    renderRatings();
+  } else {
+    const u = new URL(location); u.hash = ""; u.searchParams.delete("cmp"); history.replaceState(null, "", u);
+  }
+}
+document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => showTab(b.dataset.v));
+
+(async () => {
+  if (location.hash === "#ratings" || qs("cmp")) showTab("ratings");
+  $("view").innerHTML = viewOptions;
+  index = await load("data/periods.json");
+  if (qs("scope") === "amateur") $("scope").value = "amateur";
+  fillSeasons();
+  if (qs("p")) { $("season").value = qs("p"); if ($("season").selectedIndex < 0) $("season").value = "all"; }
+  if (VIEWS[qs("view")]) $("view").value = qs("view");
+  if (qs("min")) $("min").value = qs("min");
+  if (VIEWS[$("view").value].some(c => c[0] === qs("sort"))) sortBy = qs("sort");
+  ["scope"].forEach(id => $(id).onchange = () => { fillSeasons(); render(); });
+  ["season", "min"].forEach(id => $(id).onchange = render);
+  $("view").onchange = () => { sortBy = null; render(); };
+  $("q").oninput = render;
+  render();
+})();
+</script>
+</body>
+</html>

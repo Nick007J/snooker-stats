@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Player</title>
+<link rel="stylesheet" href="style.css?v=8a29a2b6">
+</head>
+<body>
+<main>
+  <h1 id="title">Player</h1>
+  <p class="sub" id="sub"></p>
+  <section id="next" hidden></section>
+  <section id="rating" hidden></section>
+  <h2>By season</h2>
+  <div id="seasons"></div>
+  <div class="controls" id="tabs">
+    <div class="seg"><button data-v="matches" class="on">Matches</button><button data-v="centuries">Centuries</button></div>
+  </div>
+  <section id="v-centuries" hidden>
+    <div class="controls" id="cctl" hidden><label><input type="checkbox" id="proonly"> Pro only</label>
+      <span class="small"><span class="pill am">amateur</span> amateur events</span></div>
+    <p class="sub small" id="csub"></p>
+    <div id="clist"></div>
+  </section>
+  <section id="v-matches">
+    <div class="controls"><label>Opponent <input id="q" style="width:180px"></label>
+      <label id="teamsbox" hidden><input type="checkbox" id="teams" checked> Team matches</label></div>
+    <div id="matches"></div>
+  </section>
+</main>
+<script src="app.js?v=bfe0e782"></script>
+<script>
+// The frame rating (strength.py): its history by day, the rank among active professionals, the peak once established.
+const RATING_HELP = "Our frame rating: a player 1 point higher wins a frame against the other 73% of the time.";
+const ord = n => n + (n % 100 >= 11 && n % 100 <= 13 ? "th" : ["th", "st", "nd", "rd"][n % 10] || "th");
+const dayText = d => new Date(d + "T12:00:00Z").toLocaleDateString("en-GB", {day: "numeric", month: "short", year: "numeric"});
+// The fixtures to come (the build's view: WST's draws, snookerscores', qbsf.qa's, clubliv's), start times in the viewer's own time
+// (the sources give UTC), each with the rating's chance where both players are rated.
+function nextPanel(el, rows) {
+  const when = r => r.start ? localTime(r.start) : dayText(r.date);
+  el.hidden = false;
+  el.innerHTML = `<h2>Coming up</h2><div></div><p class="muted small">Chance: from both players' ratings now. Times in your time zone.</p>`;
+  table(el.children[1], [
+    {k: "date", label: "When", l: true, html: r => esc(when(r)) + (r.live ? ` <span class="pill live">in play: ${liveLink(r.t, r.live, esc(liveText(r.live)))}</span>` :
+      r.st ? ' <span class="pill" title="Under way when the site was built">in play</span>' : "")},
+    {k: "tn", label: "Tournament", l: true, html: r => `<a href="tournament.html?t=${encodeURIComponent(slug(r.t))}">${esc(r.tn)}</a>`},
+    {k: "round", label: "Round", l: true}, {k: "o", label: "Opponent", l: true, html: r => playerLink(r.o)},
+    {k: "bo", label: "Best of"},
+    {k: "ch", label: "Chance", title: "The rating model's chance of winning (in play: before the match, and now from the frames won)",
+     html: r => r.live && r.live.ch != null ? `${pct(r.ch)} → <b>${pct(r.live.ch)}</b> now` : pct(r.ch)},
+  ], rows.map(r => ({...r})), {});
+}
+
+// live.json (live_site.py): the player's matches finished since the nightly build go first in the match list
+// (provisional: m[11]) and leave Coming up; a match in play gets its score and the chance now there (`live`, from
+// this player's side). The counts above stay the nightly's.
+async function mergeLive(p) {
+  const live = await liveData();
+  if (!live || !live.t) return;
+  const me = p.name, added = [], playing = [];
+  const have = new Set(p.matches.map(m => m[7]));
+  for (const [file, L] of Object.entries(live.t)) {
+    for (const m of L.done) {
+      const i = m.p.indexOf(me);
+      if (i >= 0 && !have.has(m.id)) added.push([m.date, file, L.name, m.round, m.p[1 - i], m.f[i], m.f[1 - i], m.id, m.wo, m.dl, null, 1]);
+    }
+    for (const m of L.play) if (m.p.includes(me)) playing.push([file, L, m]);
+  }
+  if (!added.length && !playing.length) return;
+  p.matches = [...added.reverse(), ...p.matches];  // newest first
+  const same = (r, file, opp) => slug(r.t) === file && playerKey(r.o) === playerKey(opp);
+  const next = (p.next || []).filter(r => !added.some(a => same(r, a[1], a[4])));
+  for (const [file, L, m] of playing) {
+    const i = m.p.indexOf(me), opp = m.p[1 - i], mine = v => v == null ? null : i ? 100 - v : v;
+    const lv = {...m, f: [m.f[i], m.f[1 - i]], cur: m.cur && [m.cur[i], m.cur[1 - i]], ch: mine(m.ch)};
+    const row = next.find(r => same(r, file, opp));
+    if (row) Object.assign(row, {live: lv, st: m.st});
+    else next.unshift({date: m.date, start: m.start, t: file, tn: L.name, round: m.round, o: opp, bo: m.bo, live: lv, st: m.st,
+                       ...(m.ch0 != null ? {ch: mine(m.ch0)} : {})});
+  }
+  p.next = next;
+  liveNote(live.built);
+}
+
+function ratingPanel(el, r) {
+  const h = r.h, last = h[h.length - 1];
+  const today = new Date().toISOString().slice(0, 10), [y, mo] = today.split("-").map(Number);
+  const seasonStart = `${mo >= 6 ? y : y - 1}-06-01`, twoYears = `${y - 2}-${today.slice(5)}`;
+  const ranges = [["season", "This season", seasonStart], ["two", "2 years", twoYears], ["all", "All", ""]]  // from today
+    .filter(([k, , from]) => k === "all" || h.some(x => x[0] < from) && h.filter(x => x[0] >= from).length >= 2);  // less than All, still a line
+  let range = ranges.find(x => h.filter(p => p[0] >= x[2]).length >= 8) || ranges[ranges.length - 1];
+  el.hidden = false;
+  el.innerHTML = `<h2>Rating</h2><p><b title="${esc(RATING_HELP)}">${last[1].toFixed(2)}</b>` +
+    (r.rank ? ` · ${ord(r.rank)} of ${r.of} active professionals` : "") +
+    (r.pk ? ` · highest ${r.pk[0].toFixed(2)} (${esc(dayText(r.pk[1]))})` : "") +
+    ` <span class="muted small">${esc(RATING_HELP)}</span></p>` +
+    `<div class="panel simbox"><div class="seg">${ranges.map(([k, label]) => `<button data-r="${k}">${label}</button>`).join("")}</div>` +
+    `<div class="simwrap"><div class="chart"></div><div class="tip" hidden></div></div></div>`;
+  const draw = () => {
+    el.querySelectorAll(".seg button").forEach(b => b.classList.toggle("on", b.dataset.r === range[0]));
+    const pts = h.filter(x => x[0] >= range[2]), box = el.querySelector(".chart"), tip = el.querySelector(".tip");
+    const t = pts.map(x => Date.parse(x[0] + "T00:00:00Z"));
+    const t0 = range[2] ? Math.min(t[0], Date.parse(range[2] + "T00:00:00Z")) : t[0];
+    const t1 = Math.max(t0 + 864e5, t[t.length - 1], range[2] ? Date.parse(today + "T00:00:00Z") : 0);  // a range from today runs to today
+    const W = Math.max(320, Math.min(720, (el.clientWidth || 752) - 32)), H = W < 520 ? 200 : 230, L = 40, R = 16, T = 12, B = 30;
+    const vs = pts.map(x => x[1]), step = Math.max(...vs) - Math.min(...vs) > 1.5 ? 0.5 : 0.25;
+    const lo = Math.floor(Math.min(...vs) / step) * step, hi = Math.max(lo + step, Math.ceil(Math.max(...vs) / step) * step);
+    const X = ms => L + (ms - t0) / (t1 - t0) * (W - L - R), Y = v => T + (hi - v) / (hi - lo) * (H - T - B);
+    let s = `<svg class="trend-svg simc" viewBox="0 0 ${W} ${H}" role="img" aria-label="Rating by day">`;
+    for (let v = lo; v <= hi + 1e-9; v += step) s += `<line class="gl" x1="${L}" x2="${W - R}" y1="${Y(v)}" y2="${Y(v)}"/><text x="${L - 6}" y="${Y(v) + 4}" text-anchor="end">${v.toFixed(2)}</text>`;
+    const span = (t1 - t0) / 864e5, ticks = [];  // months, every few months, or years
+    const every = span > 1500 ? 0 : span > 500 ? 3 : 1;
+    const d = new Date(t0);  // the first month (or year) start on or after the first day
+    if (every) { if (d.getUTCDate() > 1) d.setUTCMonth(d.getUTCMonth() + 1, 1); } else if (d.getUTCMonth() || d.getUTCDate() > 1) d.setUTCFullYear(d.getUTCFullYear() + 1, 0, 1);
+    for (; d.getTime() <= t1; every ? d.setUTCMonth(d.getUTCMonth() + 1, 1) : d.setUTCFullYear(d.getUTCFullYear() + 1, 0, 1)) {
+      if (!every || d.getUTCMonth() % every === 0) ticks.push(d.getTime());
+    }
+    const yearsEvery = Math.max(1, Math.ceil(ticks.length / (W < 520 ? 5 : 9)));
+    ticks.filter((x, i) => every || i % yearsEvery === 0).forEach(ms => s += `<text x="${X(ms)}" y="${H - 10}" text-anchor="middle">${
+      new Date(ms).toLocaleDateString("en-GB", every ? {month: "short", year: range[0] !== "season" ? "2-digit" : undefined, timeZone: "UTC"} : {year: "numeric", timeZone: "UTC"})}</text>`);
+    s += `<polyline class="ln s1" points="${pts.map((x, i) => X(t[i]).toFixed(1) + "," + Y(x[1]).toFixed(1)).join(" ")}"/>`;
+    s += `<circle class="s1" cx="${X(t[t.length - 1])}" cy="${Y(last[1])}" r="4"/>`;
+    s += `<line class="xh" x1="0" x2="0" y1="${T}" y2="${H - B}" visibility="hidden"/><rect class="hit" x="${L}" y="${T}" width="${W - L - R}" height="${H - T - B}"/></svg>`;
+    box.innerHTML = s;
+    const svg = box.querySelector("svg"), xh = svg.querySelector(".xh"), hit = svg.querySelector(".hit");
+    hit.onmousemove = e => {
+      const b = svg.getBoundingClientRect(), mx = (e.clientX - b.left) * W / b.width;
+      let i = 0;
+      t.forEach((x, j) => { if (Math.abs(X(x) - mx) < Math.abs(X(t[i]) - mx)) i = j; });
+      xh.setAttribute("x1", X(t[i])); xh.setAttribute("x2", X(t[i])); xh.setAttribute("visibility", "visible");
+      tip.innerHTML = `<b>${esc(dayText(pts[i][0]))}</b><br>Rating ${pts[i][1].toFixed(2)}`;
+      tip.hidden = false;
+      tip.style.left = Math.min(X(t[i]) * b.width / W + 12, b.width - tip.offsetWidth - 4) + "px";
+      tip.style.top = "8px";
+    };
+    hit.onmouseleave = () => { tip.hidden = true; xh.setAttribute("visibility", "hidden"); };
+  };
+  el.querySelectorAll(".seg button").forEach(b => b.onclick = () => { range = ranges.find(x => x[0] === b.dataset.r); draw(); });
+  draw();
+}
+(async () => {
+  const p = await load(`data/p/${qs("p")}.json`);
+  document.title = p.name;
+  document.getElementById("title").textContent = p.name;
+  const rows = [];
+  for (const [scope, s, r] of p.boards || []) {
+    rows.push({...r, scope, season: s === "all" ? "all time" : season(+s), order: (scope === "pro" ? "0" : "1") + (s === "all" ? "9999" : s)});
+  }
+  // a team match (m[10]: the teams and their result) counts the player's own frames; it isn't one of their matches won or lost
+  const own = p.matches.filter(m => !m[10]), team = p.matches.length - own.length;
+  const won = own.filter(m => m[5] > m[6]).length;
+  document.getElementById("sub").textContent = `${own.length} matches recorded, ${won} won` +
+    (team ? ` · ${team} team match${team > 1 ? "es" : ""} played in` : "");
+  document.getElementById("teamsbox").hidden = !team;
+  await mergeLive(p);  // live.json: matches finished since the nightly build, and in play
+  if (p.next && p.next.length) nextPanel(document.getElementById("next"), p.next);
+  if (p.rating) ratingPanel(document.getElementById("rating"), p.rating);
+  table(document.getElementById("seasons"), [
+    {k: "scope", label: "Scope", l: true}, {k: "season", label: "Season", l: true},
+    {k: "matches", label: "Matches"}, {k: "win_pct", label: "Match %"}, {k: "frame_pct", label: "Frame %"},
+    {k: "avg_break", label: "Avg break"}, {k: "b50", label: "50+"}, {k: "b100", label: "100+"}, {k: "high_break", label: "Highest"},
+    {k: "frame_time", label: "Avg frame", fmt: mmss}, {k: "ast", label: "AST"}, {k: "pot_rate", label: "Pot %"},
+    {k: "behind50_won_pct", label: "Won from 50+ behind %"},
+  ], rows, {sort: "order"});
+
+  // every century we know the frame of (a match known only by its century count isn't listed); c[8]: an amateur event
+  const cs = (p.centuries || []).map(c => ({b: c[0], date: c[1], tid: c[2], tn: c[3], round: c[4], opp: c[5], id: c[6], f: c[7], a: c[8]}));
+  const amateur = cs.filter(c => c.a).length;
+  document.getElementById("cctl").hidden = !amateur || amateur === cs.length;  // a filter only where both kinds are
+  const renderC = () => {
+    const pro = document.getElementById("proonly").checked, list = pro ? cs.filter(c => !c.a) : cs;
+    const counted = rows.filter(r => r.season === "all time" && (!pro || r.scope === "pro")).reduce((s, r) => s + (r.b100 || 0), 0);
+    document.getElementById("csub").textContent = !list.length ? "None on record." :
+      `${list.length} centuries by frame` + (counted > list.length ? ` (${counted} counted; the rest are in matches whose frames we lack)` : "") +
+      `, highest ${Math.max(...list.map(c => c.b))}` + (!pro && amateur && amateur < cs.length ? `; ${amateur} in amateur events.` : ".");
+    const el = document.getElementById("clist");
+    el.innerHTML = "";
+    if (list.length) table(el, [
+      {k: "date", label: "Date", l: true}, {k: "b", label: "Break", html: r => matchLink(r.tid, r.id, String(r.b), r.f)},
+      {k: "tn", label: "Tournament", l: true, html: r => `<a href="tournament.html?t=${encodeURIComponent(slug(r.tid))}">${esc(r.tn)}</a>`},
+      {k: "round", label: "Round", l: true}, {k: "opp", label: "Opponent", l: true, html: r => playerLink(r.opp)},
+      {k: "f", label: "Frame"},
+    ], list, {limit: 2000, rowClass: r => r.a ? "am" : ""});
+    const t = document.querySelector('#tabs [data-v="centuries"]');
+    t.textContent = `Centuries (${list.length})`;
+  };
+  document.getElementById("proonly").onchange = renderC;
+  renderC();
+  const tab = v => {
+    ["matches", "centuries"].forEach(x => document.getElementById(`v-${x}`).hidden = x !== v);
+    document.querySelectorAll("#tabs .seg button").forEach(b => b.classList.toggle("on", b.dataset.v === v));
+    history.replaceState(null, "", v === "centuries" ? "#centuries" : location.pathname + location.search);
+  };
+  document.querySelectorAll("#tabs .seg button").forEach(b => b.onclick = () => tab(b.dataset.v));
+  if (location.hash === "#centuries") tab("centuries");  // from the leaderboard's 100+
+
+  document.getElementById("matches").insertAdjacentHTML("beforebegin", dlKey());
+  const ch = (p.rating && p.rating.ch) || {};
+  const render = () => {
+    const q = document.getElementById("q").value.toLowerCase(), teams = document.getElementById("teams").checked;
+    const ms = p.matches.filter(m => (!q || m[4].toLowerCase().includes(q) || m[10] && m[10].o.toLowerCase().includes(q)) && (teams || !m[10])).map(m => ({
+      // a team match: the teams' result; the player's own frames go beside the players they faced
+      date: m[0], tid: m[1], tn: m[2], round: m[11] ? `${m[3] || ""} · provisional` : m[3], opp: m[4],
+      score: m[8] ? woText(m[8], m[5] > m[6]) : m[10] ? `${m[10].r[0] ?? "?"}–${m[10].r[1] ?? "?"}` : `${m[5] ?? "?"}–${m[6] ?? "?"}`,
+      // a level score is a draw (Championship League's 2-2, a team match's 4-4); 0-0 or unknown is no result
+      ch: ch[m[7]], res: (([a, b]) => a > b ? "W" : a < b ? "L" : a != null && a === b && a > 0 ? "D" : "")(m[10] ? m[10].r : [m[5], m[6]]), id: m[7], dl: m[9], team: m[10], own: [m[5], m[6]]}));
+    table(document.getElementById("matches"), [
+      {k: "date", label: "Date", l: true},
+      {k: "tn", label: "Tournament", l: true, html: r => `<a href="tournament.html?t=${encodeURIComponent(slug(r.tid))}">${esc(r.tn)}</a>`},
+      {k: "round", label: "Round", l: true}, {k: "res", label: "", l: true},
+      {k: "ch", label: "Chance", title: "The rating model's chance of winning, before the match", fmt: v => v == null ? "" : v < 1 ? "<1%" : v > 99 ? ">99%" : v + "%"},
+      {k: "score", label: "Score", title: "a team match: the teams' result", html: r => matchLink(r.tid, r.id, esc(r.score))},
+      {k: "opp", label: "Opponent", l: true, html: r => !r.team ? playerLink(r.opp) :
+        r.opp.split(", ").filter(Boolean).map(playerLink).join(", ") +
+        ` <span class="muted small">· ${esc(r.team.t)} v ${esc(r.team.o)}, own frames ${r.own[0] ?? "?"}–${r.own[1] ?? "?"}</span>`},
+    ], ms, {limit: 2000, rowClass: r => dlClass(r.dl)});
+  };
+  document.getElementById("q").oninput = render;
+  document.getElementById("teams").onchange = render;
+  render();
+})();
+</script>
+</body>
+</html>
