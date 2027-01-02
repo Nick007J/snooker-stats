@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Shot by shot</title>
+<link rel="stylesheet" href="style.css?v=c2d5beee">
+<style>
+#table { position: sticky; bottom: 0; left: 0; z-index: 2; margin-top: 12px; box-sizing: border-box;
+         max-width: min(100%, calc(100vw - 32px));  /* the site's menu can make the page wider than a phone */
+         box-shadow: 0 -4px 16px rgba(0, 0, 0, .18); }
+#table svg { width: 100%; max-width: 100%; height: auto; display: block; max-height: 42vh; }
+#table .bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; }
+#table button { font: inherit; padding: 2px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--text); cursor: pointer; }
+.shots.maps tbody tr { cursor: pointer; }
+@media (max-width: 640px) { .shots td:nth-child(4) { white-space: normal; min-width: 96px; } .shots .bar { display: none; } .shots th, .shots td { padding-left: 6px; padding-right: 6px; } }
+.shots tbody tr.on { background: var(--accent-soft); outline: 2px solid var(--accent); outline-offset: -2px; }
+</style>
+</head>
+<body>
+<main>
+  <p class="sub" id="crumb"></p>
+  <h1 id="title">Shot by shot</h1>
+  <p class="sub" id="sub"></p>
+  <div class="grid" id="tiles"></div>
+  <h2>Shots</h2>
+  <p class="muted small">Time is how long the shot took, from the previous shot. Grey dashed balls were inferred: the
+    live feed lost them at the end of the frame. Reds potted in one shot are one row.</p>
+  <div id="shots"></div>
+  <div id="table" class="panel" hidden></div>
+</main>
+<script src="app.js?v=e4f4e083"></script>
+<script>
+(async () => {
+  const t = await loadT(qs("t"));  // a match finished since the nightly build too (live.json, provisional)
+  const m = findMatch(t, qs("m"));  // or one in play
+  if (m && (m.prov || m.live)) liveNote(t.liveAt);
+  const fi = Number(qs("f"));
+  const f = m && m.frames[fi];
+  if (!f) { document.getElementById("title").textContent = "Frame not found"; return; }
+  const [a, b] = m.p;
+  const link = i => `shots.html?t=${encodeURIComponent(qs("t"))}&m=${m.id}&f=${i}`;
+  const live = m.frames.map((x, i) => [x, i]).filter(([x]) => !x.rr && x.sh && isLive(x));
+  const at = live.findIndex(([, i]) => i === fi);
+  const nav = [at > 0 && `<a href="${link(live[at - 1][1])}">← frame ${live[at - 1][0].n}</a>`,
+               at >= 0 && at < live.length - 1 && `<a href="${link(live[at + 1][1])}">frame ${live[at + 1][0].n} →</a>`];
+  document.title = `${a} v ${b}, frame ${f.n}`;
+  document.getElementById("crumb").innerHTML = `<a href="tournament.html?t=${encodeURIComponent(qs("t"))}">${esc(t.name)}</a> · ` +
+    matchLink(qs("t"), m.id, `${esc(a)} ${m.f[0] ?? "?"}–${m.f[1] ?? "?"} ${esc(b)}`);
+  document.getElementById("title").innerHTML = `Frame ${f.n}${f.rr ? " (re-racked)" : ""}: ${sideLink(t, a)} ${f.s[0] ?? "?"}–${f.s[1] ?? "?"} ${sideLink(t, b)}`;
+  document.getElementById("sub").innerHTML = [m.date, f.ip && `<span class="pill live">in progress</span>`, f.d && `frame time ${mmss(f.d)}`, f.note && esc(f.note),
+    ...nav].filter(Boolean).join(" · ");
+
+  // Walk the frame: running score and break after each shot.
+  const score = [0, 0];
+  let brk = 0, at_table = null;
+  const rows = [], TOSS = "Scores level, black respotted: no shot";
+  const same = sameShotReds(f), no = new Set(f.no || []);  // no: the scorer's clicks round the toss for a respotted black
+  f.sh.forEach((s, i) => {
+    const [pl, kind, colour, pts, clock, time, inferred] = s;
+    if (kind === "frame_start") { at_table = pl; return; }
+    if (pl !== at_table) { brk = 0; at_table = pl; }
+    let what;
+    if (kind === "pot") {
+      score[pl - 1] += pts || 0;
+      brk += pts || 0;
+      if (same.has(i)) {  // a further red of the shot before: one row, its time and clock running on
+        const r = rows[rows.length - 1];
+        r.reds = (r.reds || 1) + 1;
+        Object.assign(r, {what: `${ball(s).repeat(r.reds)} Red ×${r.reds}`, clock, time: r.time + time, score: `${score[0]}–${score[1]}`, brk});
+        return;
+      }
+      what = `${ball(s)} ${esc(colour || `${pts} (ball unknown)`)}`;
+    } else if (kind === "foul") {
+      score[2 - pl] += pts || 0;
+      brk = 0;
+      what = `<span style="color:var(--foul)">Foul, ${pts} to ${esc(m.p[2 - pl])}</span>`;
+    } else {
+      brk = 0;
+      what = `<span class="muted">${no.has(i) ? TOSS : "No pot (miss or safety)"}</span>`;
+    }
+    if (kind !== "pot") at_table = 3 - pl;
+    rows.push({i, pl, kind, name: m.p[pl - 1], what: what + (inferred ? ' <span class="muted small">inferred</span>' : ""),
+               clock, time, score: `${score[0]}–${score[1]}`, brk: kind === "pot" ? brk : null});
+  });
+  if (f.rb) {  // the pot or foul that settled it
+    const last = rows.filter(r => r.kind !== "shot").pop();
+    if (last) last.what += ` <span class="pill" title="${RESPOT_HELP}">respotted black${f.rb === 2 ? " (likely)" : ""}</span>`;
+  }
+
+  const tiles = [];
+  [1, 2].forEach(p => {
+    const mine = rows.filter(r => r.pl === p && !no.has(r.i)), timed = mine.filter(r => r.time);
+    const pots = f.sh.filter(s => s[0] === p && s[1] === "pot").length;
+    const avg = timed.length ? (timed.reduce((x, r) => x + r.time, 0) / timed.length).toFixed(1) + "s" : "–";
+    const long = timed.length ? Math.max(...timed.map(r => r.time)).toFixed(0) + "s" : "–";
+    tiles.push([`${m.p[p - 1]}`, `${mine.length} shots, ${pots} pots`, `avg ${avg} · longest ${long}`]);
+  });
+  document.getElementById("tiles").innerHTML = tiles.map(([k, v, x]) =>
+    `<div class="panel tile"><div class="k">${esc(k)}</div><div class="v" style="font-size:20px">${v}</div><div class="k">${x}</div></div>`).join("");
+
+  const longest = Math.max(1, ...rows.map(r => r.time || 0));
+  document.getElementById("shots").innerHTML = `<div class="scroll shots"><table><thead><tr>
+    <th>#</th><th>Clock</th><th class="l">Player</th><th class="l">Shot</th><th>Time</th><th class="l bar"></th><th>Score</th><th>Break</th>
+    </tr></thead><tbody>${rows.map((r, i) => `<tr><td>${i + 1}</td><td>${esc(r.clock || "")}</td>
+    <td class="l" style="color:var(--p${r.pl})">${esc(r.name)}</td><td class="l">${r.what}</td>
+    <td>${r.time != null ? r.time.toFixed(1) + "s" : ""}</td>
+    <td class="l bar">${r.time ? `<span style="width:${(100 * r.time / longest).toFixed(1)}%;background:var(--p${r.pl})"></span>` : ""}</td>
+    <td>${r.score}</td><td>${r.brk ?? ""}</td></tr>`).join("")}</tbody></table></div>`;
+
+  // The balls on the table before each shot, from the match's video (ball_maps.py): a click on a shot shows them
+  if (!m.bm) return;
+  const fromVideo = await load(`data/b/${m.id}.json`), maps = (fromVideo.f || [])[fi] || {}, kinds = (fromVideo.k || [])[fi] || {}, xps = (fromVideo.x || [])[fi] || {}, free = (fromVideo.r || [])[fi] || {}, ways = (fromVideo.w || [])[fi] || {},
+    drawn = (fromVideo.l || [])[fi] || {}, byHand = fromVideo.h && new Set(fromVideo.h[fi]);  // (neither in a copy of the data the browser kept from before: no circle then)
+  if (!Object.keys(maps).length) return;
+  const BC = {r: BALL.Red, y: BALL.Yellow, g: BALL.Green, n: BALL.Brown, b: BALL.Blue, p: BALL.Pink, k: BALL.Black, w: "#f4f4f0"};
+  const NAME = {r: "red", y: "yellow", g: "green", n: "brown", b: "blue", p: "pink", k: "black", w: "cue ball"};
+  const help = document.getElementById("shots").previousElementSibling;  // not the first small print: that is the page's "Updated"
+  const wrap = document.querySelector("#shots .shots"), trs = [...document.querySelectorAll("#shots tbody tr")];
+  wrap.classList.add("maps");
+  // what each miss, safety or foul was, told from the video (shot_type.py): "probably" where it isn't clear
+  const KIND = {m: "Missed pot", s: "Safety", b: "Break-off", e: "Escape from a snooker", a: "The opponent to play again: no shot"};
+  const AGAIN = {1: "The opponent to play again, balls put back: no shot", 2: "The opponent to play again from there: no shot", 3: TOSS};
+  const FREE = "after the foul no ball on could be seen on both its edges: any ball could be played as a free ball (worked out from the balls' positions on the video)";
+  const WAY = {d: ["double", "off a cushion into the middle pocket opposite"], p: ["plant", "off another ball"], f: ["fluke", "it went in by luck, not as it was played (seen on the video)"]};  // pot_way.py
+  rows.forEach((r, i) => {
+    const way = r.kind === "pot" && WAY[ways[String(r.i)]];
+    if (way) trs[i].cells[3].insertAdjacentHTML("beforeend", ` <span class="muted" title="${way[1]}">· ${way[0]}</span>`);
+    const [code, chance] = kinds[String(r.i)] || [], left = r.kind === "foul" && free[String(r.i)];
+    const pill = left ? ` <span class="pill" title="${FREE}">free ball${left === 2 ? " (probably)" : ""}</span>` : "";
+    if (!code) { trs[i].cells[3].insertAdjacentHTML("beforeend", pill); return; }
+    const text = code === "a" ? AGAIN[chance] || KIND.a : (code === "m" && WAY[ways[String(r.i)]] ? `Missed ${WAY[ways[String(r.i)]][0]}` : KIND[code]) + (chance > 0.2 && chance < 0.8 ? " (probably)" : "");
+    if (r.kind === "foul") trs[i].cells[3].insertAdjacentHTML("beforeend", ` <span class="muted">· ${code === "e" ? "failed escape from a snooker" : text.toLowerCase()}</span>${pill}`);
+    else if (r.kind === "shot") trs[i].cells[3].innerHTML = `<span class="muted">${text}</span>`;
+  });
+  // xP (xp.py): the chance of the pot played or missed, of the best pot on for a safety; under 5% there was no direct pot
+  if (Object.keys(xps).length) {
+    const NONE = 0.05, sum = fromVideo.e[fi];  // shot_stats.MIN_XP
+    document.querySelector("#shots thead tr").children[3].insertAdjacentHTML("afterend", `<th title="${esc(XP_HELP)}">xP</th>`);
+    rows.forEach((r, i) => {
+      const x = xps[String(r.i)], [code] = kinds[String(r.i)] || [], tried = r.kind === "pot" || code === "m";
+      const html = x == null && ways[String(r.i)] === "p" ? `<span class="muted" title="a plant: no chance worked out">–</span>` : x == null || !tried && code !== "s" && code !== "a" ? "" : tried
+        ? (x >= NONE ? `<b>${chance(x)}</b>` : `<span class="muted" title="no direct pot seen: a fluke, or a mistake of ours">–</span>`)
+        : `<span class="muted" title="the best pot on, turned down">${x >= NONE ? `(${chance(x)})` : "(none)"}</span>`;
+      trs[i].cells[3].insertAdjacentHTML("afterend", `<td>${html}</td>`);
+    });
+    document.querySelectorAll("#tiles .tile").forEach((el, i) => el.insertAdjacentHTML("beforeend", `<div class="k" title="${esc(EXPECTED)}">${sum[i].toFixed(1)} pots expected</div>`));
+    help.insertAdjacentHTML("beforeend",
+      " xP: the chance that an average professional makes the pot from there, worked out from the balls' positions on the video (of a double, how often such doubles go in); in brackets after a safety or where the opponent had to play again, the best pot that was on (with a free ball, of any ball).");
+  }
+  help.insertAdjacentHTML("beforeend",
+    " Click a shot to see the balls on the table before it, from the match video (← → for the shot before or after)." +
+    " The lines show the shot as it was meant, straight, not the path the balls took: white the cue ball to where it meets the ball, yellow that ball to its pocket (dashed: missed); the pocket is worked out from where the balls lay. A ring: the ball went in. The open white circle is where the cue ball stopped.");
+  const panel = document.getElementById("table");
+  let cur = -1;
+  // Every ball is drawn where the video puts it at best; the debug view dashes those not seen before this shot
+  let debug = false;
+  let lined = true;  // the lines of the shot (shot_lines.py)
+  try { debug = localStorage.getItem("bmDebug") === "1"; lined = localStorage.getItem("bmLines") !== "0"; } catch (e) {}
+  const W = 3569, H = 1778, P = 90;
+  const HOLES = {BG: [0, 0], BY: [0, H], MG: [W / 2, -15], MY: [W / 2, H + 15], TG: [W, 0], TY: [W, H]};
+  const cloth = `<rect x="${-P}" y="${-P}" width="${W + 2 * P}" height="${H + 2 * P}" rx="45" fill="#4a2c18"/>
+    <rect width="${W}" height="${H}" fill="#1e7a3c"/><line x1="737" x2="737" y1="0" y2="${H}" stroke="#a7d3b0" stroke-width="5"/>
+    <path d="M737 597 A292 292 0 0 0 737 1181" fill="none" stroke="#a7d3b0" stroke-width="5"/>` +
+    Object.values(HOLES).map(([x, y]) => `<circle cx="${x}" cy="${y}" r="62" fill="#0b0b0b"/>`).join("") +
+    [[737, 1181], [737, 889], [737, 597], [1784.5, 889], [2676.75, 889], [3245, 889]].map(([x, y]) => `<circle cx="${x}" cy="${y}" r="8" fill="#a7d3b0"/>`).join("");
+  // under the balls: the cue ball to the contact, the ball to its pocket (a double's by its bend, a plant's by the second ball), and where the cue ball stopped
+  function linesSvg(k) {
+    const r = rows[k], next = rows[k + 1], balls = maps[String(r.i)], cue = balls.find(b => b[0] === "w"), line = drawn[String(r.i)];
+    const path = (pts, colour, more = "") => `<polyline points="${pts.join(" ")}" fill="none" stroke="${colour}" stroke-width="2" vector-effect="non-scaling-stroke"${more}/>`;
+    let svg = "";
+    if (line) {
+      const [x, y, first, x2, y2, second] = line, at = i => balls[i].slice(1, 3), hole = HOLES[line.find(v => HOLES[v])], way = ways[String(r.i)], made = r.kind === "pot", gold = "#ffd23e", dash = made ? "" : ` stroke-dasharray="7 5"`;
+      if (made) svg += `<circle cx="${hole[0]}" cy="${hole[1]}" r="76" fill="none" stroke="${gold}" stroke-width="2.5" vector-effect="non-scaling-stroke"><title>${way === "d" || way === "f" || line.length === 5 ? "the ball went in here" : "the pocket it went into, worked out from where the balls lay"}</title></circle>`;
+      if (line.length > 1) svg += path([cue.slice(1, 3), [x, y]], "#fff") + (line.length === 7  // a plant; 6 a double
+        ? path([at(first), [x2, y2]], gold, dash) + path([at(second), hole], gold, dash)
+        : path([at(first), ...(line.length === 6 ? [[x2, y2]] : []), hole], gold, dash));
+    }
+    const stop = next && byHand && !byHand.has(next.i) && (kinds[String(r.i)] || [])[0] !== "a" && (maps[String(next.i)] || []).find(b => b[0] === "w" && b[3]);
+    if (stop) svg += `<circle cx="${stop[1]}" cy="${stop[2]}" r="34" fill="#fff" fill-opacity=".3" stroke="#fff" stroke-width="1.5" vector-effect="non-scaling-stroke"><title>where the cue ball stopped</title></circle>`;
+    return svg;
+  }
+  function show(k) {
+    k = Math.max(0, Math.min(rows.length - 1, k));
+    if (cur >= 0) trs[cur].classList.remove("on");
+    cur = k;
+    trs[k].classList.add("on");
+    trs[k].scrollIntoView({block: "center"});  // above the panel, which stays at the foot of the window
+    const r = rows[k], balls = maps[String(r.i)];
+    const ballsSvg = (balls || []).map(([c, x, y, seen]) => seen || !debug
+      ? `<circle cx="${x}" cy="${y}" r="26.25" fill="${BC[c]}" stroke="${c === "k" ? "#777" : "#000"}" stroke-width="4"><title>${NAME[c]}</title></circle>`
+      : `<circle cx="${x}" cy="${y}" r="24" fill="none" stroke="${BC[c]}" stroke-width="8" stroke-dasharray="14 9"><title>${NAME[c]}: not seen, where it was last seen</title></circle>`).join("");
+    panel.hidden = false;
+    panel.innerHTML = `<div class="bar"><button id="bm-prev" title="the shot before (←)">◀</button><button id="bm-next" title="the shot after (→)">▶</button>
+      <span><b>Before shot ${k + 1}</b>: <span style="color:var(--p${r.pl})">${esc(r.name)}</span> · ${trs[k].cells[3].innerHTML}${trs[k].cells.length > 8 && trs[k].cells[4].innerHTML ? " · xP " + trs[k].cells[4].innerHTML : ""} · ${r.score}</span>
+      <span class="muted small">${balls ? (balls.some(b => b[3]) ? "from the video" + (balls.some(b => b[0] === "w") ? "" : "; the cue ball isn't in the picture") : "the opening layout: not in the video") + (debug ? "; dashed: not seen, where last seen" : "") : "no picture of the table before this shot"}</span>
+      <span style="display:flex;gap:8px;align-items:center;margin-left:auto"><label class="small" title="the shot as it was meant, and where the cue ball stopped"><input type="checkbox" id="bm-lines"${lined ? " checked" : ""}> lines</label>
+      <label class="small" title="dash the balls not seen in the video before this shot (drawn where last seen)"><input type="checkbox" id="bm-debug"${debug ? " checked" : ""}> debug view</label>
+      <button id="bm-close" title="close (Esc)">✕</button></span></div>
+      <svg viewBox="${-P} ${-P} ${W + 2 * P} ${H + 2 * P}" role="img" aria-label="the table before shot ${k + 1}">${cloth}${lined && balls ? linesSvg(k) : ""}${ballsSvg}</svg>`;
+    document.getElementById("bm-prev").onclick = () => show(cur - 1);
+    document.getElementById("bm-next").onclick = () => show(cur + 1);
+    document.getElementById("bm-close").onclick = close;
+    document.getElementById("bm-debug").onchange = e => {
+      debug = e.target.checked;
+      try { localStorage.setItem("bmDebug", debug ? "1" : "0"); } catch (err) {}
+      show(cur);
+    };
+    document.getElementById("bm-lines").onchange = e => {
+      lined = e.target.checked;
+      try { localStorage.setItem("bmLines", lined ? "1" : "0"); } catch (err) {}
+      show(cur);
+    };
+  }
+  function close() {
+    panel.hidden = true;
+    if (cur >= 0) trs[cur].classList.remove("on");
+    cur = -1;
+  }
+  trs.forEach((tr, k) => tr.addEventListener("click", e => { if (!e.target.closest("a")) show(k); }));
+  if (qs("s")) show(Number(qs("s")) - 1);  // a link to a shot's table: &s=<shot number>
+  // or &i=<its place among the frame's shots> (a player's Shot data); reds potted in one shot are one row, the first's
+  else if (qs("i")) show(rows.reduce((at, r, k) => r.i <= Number(qs("i")) ? k : at, 0));
+  addEventListener("keydown", e => {
+    if (cur < 0 || e.altKey || e.ctrlKey || e.metaKey) return;
+    if (e.key === "ArrowRight" || e.key === "ArrowLeft") { e.preventDefault(); show(cur + (e.key === "ArrowRight" ? 1 : -1)); }
+    if (e.key === "Escape") close();
+  });
+})();
+</script>
+</body>
+</html>

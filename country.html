@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Countries</title>
+<link rel="stylesheet" href="style.css?v=c2d5beee">
+</head>
+<body>
+<main>
+  <p class="sub" id="crumb"></p>
+  <h1 id="title">Countries</h1>
+  <p class="sub" id="sub"></p>
+  <div class="controls" id="ctl" hidden>
+    <div class="seg" id="tabs"><button data-v="players" class="on">Players</button><button data-v="teams">National teams</button></div>
+    <label id="touronly" hidden><input type="checkbox" id="tour"> WST tour only</label>
+    <label>Search <input id="q" placeholder="player" style="width:150px"></label>
+  </div>
+  <div id="out"></div>
+</main>
+<script src="app.js?v=e4f4e083"></script>
+<script>
+// Without ?c= every country, with it one country's players and its national teams' events (countries.py)
+(async () => {
+  const $ = id => document.getElementById(id), rating = v => v == null ? "" : signed(v, 2);
+  if (!qs("c")) {
+    const rows = await load("data/countries.json");
+    $("sub").textContent = `${rows.length} countries. A player's is the one WST or the event's organiser gives, the country they play for.`;
+    table($("out"), [{k: "#", label: "#"},
+      {k: "c", label: "Country", l: true, html: r => `<a href="country.html?c=${r.s}">${esc(r.c)}</a>`},
+      {k: "n", label: "Players"}, {k: "tour", label: "On the WST tour"}, {k: "pro", label: "Played professional events"},
+      {k: "teams", label: "Team events", title: "Team events its national teams played in"},
+      {k: "best", label: "Highest rated now", l: true, html: r => r.best ? playerLink(r.best) : ""}], rows, {sort: "n"});
+    return;
+  }
+  const d = await load(`data/c/${qs("c")}.json`);
+  document.title = d.name;
+  $("title").textContent = d.name;
+  $("crumb").innerHTML = '<a href="country.html">Countries</a>';
+  const tour = d.players.filter(r => r.tour).length;
+  $("sub").textContent = `${num(d.players.length)} player${d.players.length === 1 ? "" : "s"}` + (tour ? `, ${tour} on the WST tour` : "") +
+    (d.teams.length ? ` · national teams in ${new Set(d.teams.map(t => t.t)).size} team events` : "");
+  $("ctl").hidden = false;
+  document.querySelector('#tabs [data-v="teams"]').hidden = !d.teams.length;
+  let view = location.hash === "#teams" && d.teams.length ? "teams" : "players";
+  const render = () => {
+    const q = $("q").value.toLowerCase();
+    document.querySelectorAll("#tabs button").forEach(b => b.classList.toggle("on", b.dataset.v === view));
+    $("touronly").hidden = view !== "players" || !tour;
+    if (view === "players") table($("out"), [{k: "#", label: "#"},
+      {k: "p", label: "Player", l: true, html: r => playerLink(r.p) + (r.tour ? ' <span class="pill pro">tour</span>' : "")},
+      {k: "n", label: "Matches"}, {k: "pro", label: "Professional"}, {k: "pct", label: "Match %", fmt: v => v == null ? "" : v.toFixed(1)},
+      {k: "c", label: "100+"}, {k: "hb", label: "Highest"}, {k: "a", label: "Rating", title: RATING_HELP, fmt: rating}, {k: "last", label: "Last match", l: true}],
+      d.players.filter(r => (!$("tour").checked || r.tour) && r.p.toLowerCase().includes(q)).map(r => ({...r, pct: r.n >= 10 ? 100 * r.w / r.n : null})),
+      {sort: "n", limit: 1000, rowClass: r => r.tour ? "pro" : ""});
+    else table($("out"), [{k: "d", label: "Date", l: true},
+      {k: "tn", label: "Event", l: true, html: r => `<a href="tournament.html?t=${encodeURIComponent(slug(r.t))}&view=teams">${esc(r.tn)}</a>`},
+      {k: "team", label: "Team", l: true}, {k: "got", label: "Reached", l: true, html: r => r.got === "Winner" ? "<b>Winner</b>" : esc(r.got)},
+      {k: "rec", label: "Won–lost", title: "Matches won, lost (and drawn)"},
+      {k: "names", label: "Players", l: true, html: r => r.ps.map(playerLink).join(", ")}],
+      d.teams.map(r => ({...r, rec: r.r[0] + "–" + r.r[1] + (r.r[2] ? "–" + r.r[2] : ""), names: r.ps.join(", ")})).filter(r => r.names.toLowerCase().includes(q)), {sort: "d"});
+    history.replaceState(null, "", location.pathname + location.search + (view === "teams" ? "#teams" : ""));
+  };
+  document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => { view = b.dataset.v; render(); });
+  $("tour").onchange = $("q").oninput = render;
+  render();
+})();
+</script>
+</body>
+</html>
